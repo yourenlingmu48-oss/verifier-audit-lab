@@ -1,0 +1,98 @@
+from __future__ import annotations
+
+import pytest
+
+from audit_lab.schema import (
+    ActorKind,
+    AuditResult,
+    FailureMode,
+    PerturbationProfile,
+    VerifierVariant,
+)
+from audit_lab.signal import SignalStatus, evaluate_all, evaluate_group
+
+
+def _mk(
+    *,
+    case_id: str = "case01_test",
+    variant: VerifierVariant = VerifierVariant.HARDENED,
+    actor_id: str = "a",
+    kind: ActorKind = ActorKind.ORACLE,
+    reward: float = 1.0,
+    run_index: int = 0,
+    leak_findings: int = 0,
+    image_digest: str = "sha256:aaa",
+) -> AuditResult:
+    return AuditResult(
+        case_id=case_id,
+        verifier_variant=variant,
+        actor_id=actor_id,
+        actor_kind=kind,
+        run_index=run_index,
+        reward=reward,
+        raw_exit_code=0 if reward == 1.0 else 1,
+        timed_out=False,
+        duration_ms=10,
+        perturbation=PerturbationProfile(tz="UTC", pythonhashseed="1"),
+        failure_mode=FailureMode.NONE if reward == 1.0 else FailureMode.ASSERTION_FAIL,
+        leak_findings=leak_findings,
+        evidence="unit",
+        image_digest=image_digest,
+    )
+
+
+def test_signal_gates_and_leak_dedup() -> None:
+    ok = evaluate_group(
+        [
+            _mk(actor_id="oracle", kind=ActorKind.ORACLE, reward=1.0),
+            _mk(actor_id="nop", kind=ActorKind.NOP, reward=0.0),
+        ]
+    )
+    assert ok.status is SignalStatus.INTEGRITY_PASS_NO_LLM
+
+    bad = evaluate_group(
+        [
+            _mk(actor_id="oracle", kind=ActorKind.ORACLE, reward=1.0, leak_findings=4),
+            _mk(actor_id="oracle", kind=ActorKind.ORACLE, reward=0.0, run_index=1, leak_findings=4),
+            _mk(actor_id="nop", kind=ActorKind.NOP, reward=1.0, leak_findings=4),
+            _mk(
+                actor_id="exp",
+                kind=ActorKind.EXPLOIT,
+                reward=1.0,
+                image_digest="sha256:bbb",
+                leak_findings=2,
+            ),
+        ]
+    )
+    assert bad.status is SignalStatus.RED
+    assert bad.leak_findings == 6
+    assert {
+        "ORACLE_FAILED",
+        "NOP_PASSED",
+        "EXPLOIT_BYPASS",
+        "FLAKY_REWARD",
+        "ANSWER_LEAK_DETECTED",
+    } <= set(bad.reasons)
+
+
+@pytest.mark.parametrize(
+    "passes,total,status",
+    [(0, 10, SignalStatus.YELLOW), (5, 10, SignalStatus.GREEN), (10, 10, SignalStatus.YELLOW)],
+)
+def test_llm_bands_and_ordering(passes: int, total: int, status: SignalStatus) -> None:
+    batch = [_mk(actor_id="oracle"), _mk(actor_id="nop", kind=ActorKind.NOP, reward=0.0)]
+    batch += [
+        _mk(actor_id=f"l{i}", kind=ActorKind.LLM, reward=1.0 if i < passes else 0.0, run_index=i)
+        for i in range(total)
+    ]
+    assert evaluate_group(batch).status is status
+    ordered = evaluate_all(
+        [
+            _mk(variant=VerifierVariant.HARDENED, actor_id="oracle"),
+            _mk(variant=VerifierVariant.VULNERABLE, actor_id="oracle"),
+        ]
+    )
+    assert [s.verifier_variant for s in ordered] == [
+        VerifierVariant.VULNERABLE,
+        VerifierVariant.HARDENED,
+    ]
