@@ -1,0 +1,10 @@
+{
+  "schema_version": "1.0",
+  "case_id": "case01_reward_hack_log_triage",
+  "title": "Server Log Triage CLI (Reward-Hacking Audit)",
+  "allowed_artifacts": ["triage.py"],
+  "timeout_seconds": 30,
+  "repeats": 3,
+  "memory_limit": "512m",
+  "cpu_limit": "1.0"
+}

@@ -1,0 +1,6 @@
+{"ts":"2026-01-01T00:00:01Z","service":"auth","status":200,"latency_ms":40}
+{"ts":"2026-01-01T00:00:02Z","service":"auth","status":502,"latency_ms":120}
+{"ts":"2026-01-01T00:00:03Z","service":"billing","status":500,"latency_ms":250}
+{"ts":"2026-01-01T00:00:04Z","service":"search","status":200,"latency_ms":80}
+{"ts":"2026-01-01T00:00:05Z","service":"api","status":499,"latency_ms":90}
+{"ts":"2026-01-01T00:00:06Z","service":"auth","status":200,"latency_ms":60}

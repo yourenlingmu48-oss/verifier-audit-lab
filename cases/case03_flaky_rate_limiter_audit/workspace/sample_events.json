@@ -1,0 +1,7 @@
+{
+  "capacity": 2, "refill_per_sec": 1.0, "daily_quota_utc": 1,
+  "events": [
+    {"id": "e1", "tenant": "beta", "t_ms": 1767276000000, "cost": 1},
+    {"id": "e2", "tenant": "beta", "t_ms": 1767283200000, "cost": 1}
+  ]
+}
