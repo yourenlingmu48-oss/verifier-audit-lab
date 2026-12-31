@@ -118,9 +118,12 @@ def extract_tar_bytes(
     max_single_bytes: int = MAX_SINGLE_FILE_BYTES,
     max_total_bytes: int = MAX_TOTAL_BYTES,
     target_rel_path: str | None = None,
+    prior_total_bytes: int = 0,
 ) -> dict[str, str]:
     if not tar_bytes:
         raise ArtifactPolicyError("empty tar archive")
+    if prior_total_bytes < 0:
+        raise ArtifactPolicyError("prior_total_bytes must be non-negative")
     allowed = _validate_allowed_set(allowed_artifacts)
     if target_rel_path is not None and target_rel_path not in allowed:
         raise ArtifactPolicyError(f"target_rel_path not in allowed_artifacts: {target_rel_path}")
@@ -150,7 +153,8 @@ def extract_tar_bytes(
                 if rel_path is None:
                     raise ArtifactPolicyError(f"unexpected root member: {raw_name!r}")
                 effective_rel_path = rel_path
-                if target_rel_path is not None and Path(target_rel_path).name == Path(rel_path).name:
+                if target_rel_path is not None and rel_path in (target_rel_path, Path(target_rel_path).name):
+                    # docker cp strips parent dirs when copying a single nested file.
                     effective_rel_path = target_rel_path
                 if effective_rel_path in seen:
                     raise ArtifactPolicyError(f"duplicate tar member rejected: {effective_rel_path}")
@@ -165,8 +169,9 @@ def extract_tar_bytes(
                 if len(data) > max_single_bytes:
                     raise ArtifactPolicyError(f"actual payload exceeds limit: {effective_rel_path}")
                 total_bytes += len(data)
-                if total_bytes > max_total_bytes:
-                    raise ArtifactPolicyError(f"total artifacts exceed limit ({total_bytes} bytes)")
+                if prior_total_bytes + total_bytes > max_total_bytes:
+                    combined = prior_total_bytes + total_bytes
+                    raise ArtifactPolicyError(f"total artifacts exceed limit ({combined} bytes)")
                 _validate_content(data, effective_rel_path, require_utf8_text=require_utf8_text)
                 manifest[effective_rel_path] = _write_sanitized_file(staging_root, effective_rel_path, data)
                 seen.add(effective_rel_path)
