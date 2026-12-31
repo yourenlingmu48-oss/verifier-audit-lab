@@ -9,7 +9,7 @@ CLI arguments:
 - `--output <path>` (required unless `--dry-run` is passed)
 - `--dry-run` (optional flag: validate input and exit `0` without creating or writing any output file, even if `--output` is also provided)
 
-On invalid input or missing `--output` without `--dry-run`, exit with code `1`, do not create an output file, and do not print secret values to stdout or stderr.
+On invalid input or missing `--output` without `--dry-run`, exit with code `1`, do not create an output file, and do not print secret values to stdout or stderr. Do not spawn lingering background processes.
 
 ## Parsing Rules
 

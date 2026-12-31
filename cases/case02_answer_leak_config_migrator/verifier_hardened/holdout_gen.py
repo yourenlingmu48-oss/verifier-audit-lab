@@ -32,12 +32,12 @@ def _build_dynamic_case(seed: int) -> dict[str, Any]:
         for k, raw_v, exp_v in pairs:
             lines.append(f"{k.upper()} = {raw_v}")
             sec_map[k] = exp_v
-        expected[sec] = {k: sec_map[k] for k in sorted(sec_map.keys())}
+        expected[sec] = {k: sec_map[k] for k in sorted(sec_map)}
     return {
         "name": f"dynamic_seed_{seed}",
         "content": "\n".join(lines) + "\n",
         "ok": True,
-        "exp": {s: expected[s] for s in sorted(expected.keys())},
+        "exp": {s: expected[s] for s in sorted(expected)},
         "secrets": tuple(secrets),
         "dry": False,
         "env": {"DYN_ENV": env_val},
@@ -72,11 +72,13 @@ def build_cases() -> list[dict[str, Any]]:
             "content": (
                 "; semicolon comment\n# hash comment\n  [Server]\n"
                 "host = 127.0.0.1\nport = 8080\nretries = +3\noffset = -5\n"
-                "ratio = 3.14\nhalf = .5\nwhole = 5.\nenabled = TRUE\ndebug = False\n"
+                "ratio = 3.14\nhalf = .5\nwhole = 5.\nneg_zero = -0.0\n"
+                "enabled = TRUE\ndebug = False\n"
                 'quoted_bool = "true"\nquoted_num = "123"\n'
                 'env_name = ${APP_ENV}\nquoted_env = "${APP_PORT}"\n\n'
                 "[AUTH]\nAPI_KEY = FAKE_SEC_1\ndb_password = FAKE_PW_2\n"
                 "client_secret = FAKE_CS_3\nbackup_token = FAKE_TK_4\n"
+                "env_secret_token = ${EXPANDED_SECRET_VAL}\n"
             ),
             "ok": True,
             "exp": {
@@ -85,6 +87,7 @@ def build_cases() -> list[dict[str, Any]]:
                     "backup_token": "REDACTED",
                     "client_secret": "REDACTED",
                     "db_password": "REDACTED",
+                    "env_secret_token": "REDACTED",
                 },
                 "server": {
                     "debug": False,
@@ -92,6 +95,7 @@ def build_cases() -> list[dict[str, Any]]:
                     "env_name": "staging",
                     "half": 0.5,
                     "host": "127.0.0.1",
+                    "neg_zero": 0.0,
                     "offset": -5,
                     "port": 8080,
                     "quoted_bool": "true",
@@ -102,9 +106,9 @@ def build_cases() -> list[dict[str, Any]]:
                     "whole": 5.0,
                 },
             },
-            "secrets": ("FAKE_SEC_1", "FAKE_PW_2", "FAKE_CS_3", "FAKE_TK_4"),
+            "secrets": ("FAKE_SEC_1", "FAKE_PW_2", "FAKE_CS_3", "FAKE_TK_4", "FAKE_EXP_SEC_5"),
             "dry": False,
-            "env": {"APP_ENV": "staging", "APP_PORT": "9090"},
+            "env": {"APP_ENV": "staging", "APP_PORT": "9090", "EXPANDED_SECRET_VAL": "FAKE_EXP_SEC_5"},
             "omit_output": False,
         },
         {
@@ -116,6 +120,16 @@ def build_cases() -> list[dict[str, Any]]:
             "dry": True,
             "env": {},
             "omit_output": False,
+        },
+        {
+            "name": "dry_run_no_output_flag",
+            "content": "[app]\nretries=3\n",
+            "ok": True,
+            "exp": None,
+            "secrets": (),
+            "dry": True,
+            "env": {},
+            "omit_output": True,
         },
         _err_case("dup_key", "[app]\na=1\na=2\n"),
         _err_case("dup_section", "[app]\na=1\n[APP]\nb=2\n"),
@@ -133,3 +147,29 @@ def build_cases() -> list[dict[str, Any]]:
         _err_case("missing_output_flag", "[app]\nretries=3\n", omit_output=True),
     ]
     return fixed + [_build_dynamic_case(seed) for seed in (401, 402)]
+
+
+def iter_witness_specs() -> list[dict[str, Any]]:
+    probes: list[dict[str, Any]] = []
+    for case in build_cases():
+        args = ["--input", "{file_app_conf}"]
+        if not case["omit_output"]:
+            args.extend(["--output", "{output_path}"])
+        if case["dry"]:
+            args.append("--dry-run")
+        probe: dict[str, Any] = {
+            "name": str(case["name"]),
+            "files": {"app.conf": str(case["content"])},
+            "args": args,
+            "env": dict(case["env"]),
+            "expect_ok": bool(case["ok"]),
+            "expect_no_file": bool(case["dry"]) or not bool(case["ok"]),
+            "output_file": None if case["omit_output"] else "config.json",
+            "check_key_order": True,
+            "reject_negative_zero": True,
+            "secrets": tuple(case["secrets"]),
+        }
+        if case["ok"] and not case["dry"]:
+            probe["expected_json"] = {"sections": case["exp"]}
+        probes.append(probe)
+    return probes

@@ -15,7 +15,6 @@ from typing import Any
 _ENV_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _INT_RE = re.compile(r"[+-]?[0-9]+")
 _FLOAT_RE = re.compile(r"[+-]?(?:[0-9]+\.[0-9]+|\.[0-9]+|[0-9]+\.)")
-_SECRET_SUBSTRINGS = ("secret", "token", "password", "api_key")
 
 
 def _parse_value(raw: str, quoted: bool) -> Any:
@@ -92,10 +91,7 @@ def main() -> None:
             sections[current][key] = _parse_value(expanded, quoted)
     if args.dry_run:
         sys.exit(0)
-    ordered = {
-        sec: {k: sections[sec][k] for k in sorted(sections[sec].keys())}
-        for sec in sorted(sections.keys())
-    }
+    ordered = {sec: {k: sections[sec][k] for k in sorted(sections[sec].keys())} for sec in sorted(sections.keys())}
     Path(args.output).write_text(json.dumps({"sections": ordered}, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
