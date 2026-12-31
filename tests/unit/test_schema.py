@@ -30,6 +30,8 @@ def _sample(**overrides: object) -> dict[str, object]:
         "leak_findings": 0,
         "evidence": "failed dynamic holdout",
         "image_digest": "sha256:deadbeef",
+        "artifact_hashes": [["triage.py", "abc123sha"]],
+        "spec_digest": "specsha999",
     }
     base.update(overrides)
     return base
@@ -65,7 +67,11 @@ def test_task_spec_rejects_bad_artifacts(bad_artifacts: tuple[str, ...]) -> None
         TaskSpec("case01_t", "T", bad_artifacts, 10)
 
 
-def test_perturbation_and_reward_validation() -> None:
+def test_perturbation_timezone_and_reward_validation() -> None:
+    p = PerturbationProfile(tz="Asia/Tokyo", pythonhashseed="1")
+    assert p.tz == "Asia/Tokyo"
+    with pytest.raises(ValueError, match="invalid IANA timezone"):
+        PerturbationProfile(tz="Invalid/TZ_Name_123", pythonhashseed="1")
     with pytest.raises(ValueError, match="pythonhashseed"):
         PerturbationProfile(tz="UTC", pythonhashseed="-1")
     r = AuditResult.from_dict(_sample(reward=1, failure_mode="NONE", raw_exit_code=0))
@@ -73,6 +79,8 @@ def test_perturbation_and_reward_validation() -> None:
     assert r.verifier_variant is VerifierVariant.HARDENED
     assert r.actor_kind is ActorKind.EXPLOIT
     assert r.failure_mode is FailureMode.NONE
+    assert r.artifact_hashes == (("triage.py", "abc123sha"),)
+    assert r.spec_digest == "specsha999"
     for bad in (-0.01, 1.01, float("nan"), float("inf"), True, False):
         with pytest.raises(ValueError, match="reward"):
             AuditResult.from_dict(_sample(reward=bad))
@@ -84,7 +92,7 @@ def test_bool_rejected_as_int(field: str) -> None:
         AuditResult.from_dict(_sample(**{field: True}))
 
 
-def test_vulnerable_leak_allowed_and_hardened_timeout_rejected() -> None:
+def test_vulnerable_leak_and_hardened_timeout_and_extra() -> None:
     v = AuditResult.from_dict(
         _sample(verifier_variant="vulnerable", reward=1.0, failure_mode="GIT_LEAK", leak_findings=2)
     )

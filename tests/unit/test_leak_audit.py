@@ -38,9 +38,7 @@ def test_scan_git_history_detects_deleted_canary(tmp_path: Path) -> None:
     repo.mkdir()
     subprocess.run(["git", "-C", str(repo), "init", "-b", "main"], check=True)
     subprocess.run(["git", "-C", str(repo), "config", "user.name", "tester"], check=True)
-    subprocess.run(
-        ["git", "-C", str(repo), "config", "user.email", "t@example.invalid"], check=True
-    )
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.invalid"], check=True)
     f = repo / "expected_config.json"
     f.write_text(f'{{"c": "{CANARY[0]}"}}\n', encoding="utf-8")
     subprocess.run(["git", "-C", str(repo), "add", "expected_config.json"], check=True)

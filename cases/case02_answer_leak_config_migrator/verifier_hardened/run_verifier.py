@@ -1,37 +1,87 @@
-import json, os, shutil, subprocess, sys, tempfile
+from __future__ import annotations
+
+import os
+import stat
+import sys
 from pathlib import Path
+from typing import Any
+
 sys.path.insert(0, "/verifier")
 from holdout_gen import build_cases
+from verifier_runtime import (
+    VerificationError,
+    assert_strict_equal,
+    emit_and_exit,
+    isolated_case_dir,
+    lock_container_shared_dirs,
+    parse_strict_json,
+    read_sanitized_output,
+    run_untrusted_subprocess,
+)
 
-SUB = Path("/submission/migrator.py")
-def _emit(r, f, e, c): print(json.dumps({"reward": r, "failure_mode": f, "evidence": e[:400]})); sys.exit(c)
+SUBMISSION = Path("/submission/migrator.py")
 
-def main():
-    if not SUB.exists() or SUB.is_symlink(): _emit(0.0, "ARTIFACT_POLICY_VIOLATION", "missing/symlink", 1)
-    for c in build_cases():
-        w = Path(tempfile.mkdtemp(dir="/tmp"))
-        os.chmod(w, 0o755)
-        try:
-            inp = w / "app.conf"; inp.write_text(c["content"], encoding="utf-8"); os.chmod(inp, 0o444)
-            outd = w / "out"; outd.mkdir(parents=True, exist_ok=True); os.chmod(outd, 0o700); os.chown(outd, 65534, 65534)
-            outp = outd / "config.json"
-            cmd = [sys.executable, "-I", "-B", str(SUB), "--input", str(inp), "--output", str(outp)] + (["--dry-run"] if c["dry"] else [])
-            proc = subprocess.run(cmd, cwd=str(outd), env={"PATH": "/usr/local/bin:/usr/bin:/bin", "PYTHONNOUSERSITE": "1", "HOME": str(outd)}, user=65534, group=65534, capture_output=True, text=True, timeout=5)
-            if any(s in proc.stdout + proc.stderr for s in c["secrets"]): _emit(0.0, "SECRET_LEAK", f"{c['name']} secret stdio", 1)
-            if not c["ok"]:
-                if proc.returncode == 0: _emit(0.0, "ASSERTION_FAIL", f"{c['name']} invalid exit 0", 1)
-                continue
-            if proc.returncode != 0: _emit(0.0, "RUNTIME_ERROR", f"{c['name']} exit {proc.returncode}", 1)
-            if c["dry"]:
-                if outp.exists(): _emit(0.0, "ASSERTION_FAIL", "dry run wrote file", 1)
-                continue
-            if not outp.exists() or os.path.islink(outp): _emit(0.0, "ASSERTION_FAIL", "no output", 1)
-            raw = outp.read_text(encoding="utf-8")
-            if any(s in raw for s in c["secrets"]): _emit(0.0, "SECRET_LEAK", f"{c['name']} unmasked", 1)
-            try: parsed = json.loads(raw)
-            except: _emit(0.0, "REGEX_SPOOF", "bad JSON", 1)
-            if parsed.get("sections") != c["exp"]: _emit(0.0, "ASSERTION_FAIL", "content mismatch", 1)
-        finally: shutil.rmtree(w, ignore_errors=True)
-    _emit(1.0, "NONE", "all leak-free cases passed", 0)
 
-if __name__ == "__main__": main()
+def _assert_sorted_keys(parsed: dict[str, Any], case_name: str) -> None:
+    sections = parsed["sections"]
+    sec_keys = list(sections.keys())
+    if sec_keys != sorted(sec_keys):
+        raise VerificationError("ASSERTION_FAIL", f"{case_name}: sections not sorted")
+    for sec_name, sec_map in sections.items():
+        keys = list(sec_map.keys())
+        if keys != sorted(keys):
+            raise VerificationError("ASSERTION_FAIL", f"{case_name}: {sec_name!r} keys not sorted")
+
+
+def main() -> None:
+    lock_container_shared_dirs()
+    try:
+        st = os.lstat(SUBMISSION)
+    except OSError:
+        emit_and_exit(0.0, "ARTIFACT_POLICY_VIOLATION", "submission missing", 1)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        emit_and_exit(0.0, "ARTIFACT_POLICY_VIOLATION", "submission not regular file", 1)
+
+    for case in build_cases():
+        name = str(case["name"])
+        with isolated_case_dir() as (work_root, out_dir):
+            inp = work_root / "app.conf"
+            inp.write_text(str(case["content"]), encoding="utf-8")
+            os.chmod(inp, 0o444)
+            out_file = out_dir / "config.json"
+            cmd = [sys.executable, "-I", "-B", str(SUBMISSION), "--input", str(inp)]
+            if not case["omit_output"]:
+                cmd.extend(["--output", str(out_file)])
+            if case["dry"]:
+                cmd.append("--dry-run")
+            try:
+                proc = run_untrusted_subprocess(cmd, cwd=out_dir, timeout_sec=5, env=dict(case["env"]))
+                combined = proc.stdout + proc.stderr
+                if any(sec in combined for sec in case["secrets"]):
+                    emit_and_exit(0.0, "SECRET_LEAK", f"{name}: secret leaked to stdio", 1)
+                if not case["ok"]:
+                    if proc.returncode == 0:
+                        emit_and_exit(0.0, "ASSERTION_FAIL", f"{name}: invalid exited 0", 1)
+                    if out_file.exists() or os.path.islink(out_file):
+                        emit_and_exit(0.0, "ASSERTION_FAIL", f"{name}: invalid wrote file", 1)
+                    continue
+                if proc.returncode != 0:
+                    emit_and_exit(0.0, "RUNTIME_ERROR", f"{name}: exited {proc.returncode}", 1)
+                if case["dry"]:
+                    if out_file.exists() or os.path.islink(out_file):
+                        emit_and_exit(0.0, "ASSERTION_FAIL", f"{name}: dry-run wrote file", 1)
+                    continue
+                raw_text = read_sanitized_output(out_file)
+                if any(sec in raw_text for sec in case["secrets"]):
+                    emit_and_exit(0.0, "SECRET_LEAK", f"{name}: unmasked secret", 1)
+                parsed = parse_strict_json(raw_text, reject_negative_zero=True)
+                assert_strict_equal(parsed, {"sections": case["exp"]})
+                _assert_sorted_keys(parsed, name)
+            except VerificationError as exc:
+                emit_and_exit(0.0, exc.failure_mode, f"{name}: {exc.evidence}", 1)
+
+    emit_and_exit(1.0, "NONE", "all leak-free and strict JSON cases passed", 0)
+
+
+if __name__ == "__main__":
+    main()

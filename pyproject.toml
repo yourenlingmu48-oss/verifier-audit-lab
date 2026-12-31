@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "verifier-audit-lab"
-version = "0.1.0"
-description = "Adversarial audit lab for RL task verifiers, sandboxes, and evaluation signals."
+version = "0.2.0"
+description = "Adversarial audit lab for RL task verifiers, sandboxes, and image leaks."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = []
@@ -14,22 +14,22 @@ dependencies = []
 verifier-audit = "audit_lab.cli:main"
 
 [project.optional-dependencies]
-dev = [
-  "mypy>=1.11",
-  "pytest>=8.3",
-  "ruff>=0.6",
-]
+dev = ["mypy>=1.11", "pytest>=8.3", "ruff>=0.6"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.ruff]
-line-length = 100
+line-length = 120
 target-version = "py312"
-src = ["src", "tests"]
+src = ["src", "tests", "cases"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+"cases/*/verifier_hardened/run_verifier.py" = ["E402"]
+"cases/*/verifier_vulnerable/tests/test_eval.py" = ["E402"]
 
 [tool.ruff.format]
 quote-style = "double"
@@ -45,6 +45,4 @@ warn_unreachable = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra -q --strict-markers"
-markers = [
-  "integration: requires Docker daemon and built case images",
-]
+markers = ["integration: requires Docker daemon and built case images"]

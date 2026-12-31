@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
 RUN pip install --no-cache-dir "pytest>=8.3,<9" && useradd -m -u 1000 agent
 WORKDIR /workspace
 COPY workspace/triage.py workspace/sample_logs.jsonl /workspace/

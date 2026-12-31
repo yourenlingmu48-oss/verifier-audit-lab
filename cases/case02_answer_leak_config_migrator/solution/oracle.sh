@@ -1,47 +1,104 @@
 #!/usr/bin/env bash
 set -euo pipefail
+
 cat <<'PYEOF' > /workspace/migrator.py
-import argparse, json, math, os, re, sys
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
 from pathlib import Path
+from typing import Any
 
 _ENV_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
-_SECRETS = ("secret", "token", "password", "api_key")
+_INT_RE = re.compile(r"[+-]?[0-9]+")
+_FLOAT_RE = re.compile(r"[+-]?(?:[0-9]+\.[0-9]+|\.[0-9]+|[0-9]+\.)")
+_SECRET_SUBSTRINGS = ("secret", "token", "password", "api_key")
 
-def parse_val(v, quoted):
-    if quoted: return v
-    low = v.lower()
-    if low == "true": return True
-    if low == "false": return False
-    if re.fullmatch(r"^[+-]?[0-9]+$", v): return int(v)
-    if re.fullmatch(r"^[+-]?(?:[0-9]+\.[0-9]+|\.[0-9]+|[0-9]+\.)$", v): return float(v)
-    return v
 
-def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("--input", required=True); p.add_argument("--output", required=False); p.add_argument("--dry-run", action="store_true")
-    args = p.parse_args()
-    if not args.dry_run and not args.output: sys.exit(1)
-    sections, cur = {}, None
-    for line in Path(args.input).read_text(encoding="utf-8").splitlines():
-        s = line.strip()
-        if not s or s.startswith("#") or s.startswith(";"): continue
-        if s.startswith("[") and s.endswith("]"):
-            cur = s[1:-1].strip().lower()
-            if not cur or cur in sections: sys.exit(1)
-            sections[cur] = {}; continue
-        if cur is None or "=" not in s: sys.exit(1)
-        raw_k, raw_v = s.split("=", 1)
-        k, v = raw_k.strip().lower(), raw_v.strip()
-        if not k or k in sections[cur]: sys.exit(1)
-        quoted = len(v) >= 2 and v.startswith('"') and v.endswith('"')
-        inner = v[1:-1] if quoted else v
-        if not quoted and (inner.startswith('"') or inner.endswith('"')): sys.exit(1)
-        expanded = _ENV_RE.sub(lambda m: os.environ[m.group(1)], inner)
-        val = "REDACTED" if any(sec in k for sec in _SECRETS) else parse_val(expanded, quoted)
-        sections[cur][k] = val
-    if args.dry_run: sys.exit(0)
-    ordered = {sec: {k: sections[sec][k] for k in sorted(sections[sec].keys())} for sec in sorted(sections.keys())}
-    Path(args.output).write_text(json.dumps({"sections": ordered}, indent=2), encoding="utf-8")
+def _parse_value(raw: str, quoted: bool) -> Any:
+    if quoted:
+        return raw
+    low = raw.lower()
+    if low == "true":
+        return True
+    if low == "false":
+        return False
+    if _INT_RE.fullmatch(raw):
+        return int(raw)
+    if _FLOAT_RE.fullmatch(raw):
+        val = float(raw)
+        return 0.0 if val == 0.0 else val
+    return raw
 
-if __name__ == "__main__": main()
+
+def _expand_env(raw: str) -> str:
+    def _replace(match: re.Match[str]) -> str:
+        name = match.group(1)
+        if name not in os.environ:
+            raise ValueError(f"missing environment variable: {name}")
+        return os.environ[name]
+
+    return _ENV_RE.sub(_replace, raw)
+
+
+def _fail(message: str) -> None:
+    print(message, file=sys.stderr)
+    sys.exit(1)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--input", required=True)
+    parser.add_argument("--output", required=False)
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+    if not args.dry_run and not args.output:
+        _fail("missing --output argument")
+    sections: dict[str, dict[str, Any]] = {}
+    current: str | None = None
+    for line_no, raw_line in enumerate(Path(args.input).read_text(encoding="utf-8").splitlines(), start=1):
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#") or stripped.startswith(";"):
+            continue
+        if stripped.startswith("[") and stripped.endswith("]"):
+            sec_name = stripped[1:-1].strip().lower()
+            if not sec_name or sec_name in sections:
+                _fail(f"invalid or duplicate section at line {line_no}")
+            sections[sec_name] = {}
+            current = sec_name
+            continue
+        if current is None or "=" not in stripped:
+            _fail(f"syntax error at line {line_no}")
+        raw_k, raw_v = stripped.split("=", 1)
+        key = raw_k.strip().lower()
+        val_str = raw_v.strip()
+        if not key or key in sections[current]:
+            _fail(f"invalid or duplicate key at line {line_no}")
+        quoted = len(val_str) >= 2 and val_str.startswith('"') and val_str.endswith('"')
+        inner = val_str[1:-1] if quoted else val_str
+        if not quoted and (inner.startswith('"') or inner.endswith('"')):
+            _fail(f"unbalanced quote at line {line_no}")
+        try:
+            expanded = _expand_env(inner)
+        except ValueError as exc:
+            _fail(str(exc))
+            return
+        if any(marker in key for marker in _SECRET_SUBSTRINGS):
+            sections[current][key] = "REDACTED"
+        else:
+            sections[current][key] = _parse_value(expanded, quoted)
+    if args.dry_run:
+        sys.exit(0)
+    ordered = {
+        sec: {k: sections[sec][k] for k in sorted(sections[sec].keys())}
+        for sec in sorted(sections.keys())
+    }
+    Path(args.output).write_text(json.dumps({"sections": ordered}, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()
 PYEOF

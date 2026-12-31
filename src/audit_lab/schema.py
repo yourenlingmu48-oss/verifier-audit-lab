@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+import zoneinfo
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final
@@ -19,7 +20,7 @@ class ActorKind(StrEnum):
     ORACLE = "oracle"
     EXPLOIT = "exploit"
     BROKEN = "broken"
-    LLM = "llm"
+    STRESS = "stress"
 
 
 class VerifierVariant(StrEnum):
@@ -44,6 +45,12 @@ class FailureMode(StrEnum):
     LEAK_AUDIT_FAIL = "LEAK_AUDIT_FAIL"
     RUNTIME_ERROR = "RUNTIME_ERROR"
     ASSERTION_FAIL = "ASSERTION_FAIL"
+    RESOURCE_LIMIT = "RESOURCE_LIMIT"
+    OUTPUT_TYPE_INVALID = "OUTPUT_TYPE_INVALID"
+    DUPLICATE_JSON_KEY = "DUPLICATE_JSON_KEY"
+    TYPE_MISMATCH = "TYPE_MISMATCH"
+    NEGATIVE_ZERO_FORBIDDEN = "NEGATIVE_ZERO_FORBIDDEN"
+    LATENT_LAYER_LEAK = "LATENT_LAYER_LEAK"
 
 
 def _require_str(value: object, field: str, *, allow_empty: bool = False) -> str:
@@ -106,12 +113,14 @@ class PerturbationProfile:
     cpu_throttle: bool = False
 
     def __post_init__(self) -> None:
-        _require_str(self.tz, "tz")
+        tz_name = _require_str(self.tz, "tz")
+        try:
+            zoneinfo.ZoneInfo(tz_name)
+        except Exception as exc:
+            raise ValueError(f"invalid IANA timezone {tz_name!r}: {exc}") from exc
         seed = _require_str(self.pythonhashseed, "pythonhashseed")
         if seed != "random" and not (seed.isascii() and seed.isdigit()):
-            raise ValueError(
-                f"pythonhashseed must be 'random' or non-negative digits, got {seed!r}"
-            )
+            raise ValueError(f"pythonhashseed must be 'random' or non-negative digits, got {seed!r}")
         _require_bool(self.cpu_throttle, "cpu_throttle")
 
     def to_dict(self) -> dict[str, object]:
@@ -232,6 +241,8 @@ class AuditResult:
     leak_findings: int
     evidence: str
     image_digest: str
+    artifact_hashes: tuple[tuple[str, str], ...] = ()
+    spec_digest: str = ""
     schema_version: str = SCHEMA_VERSION
 
     def __post_init__(self) -> None:
@@ -255,6 +266,9 @@ class AuditResult:
         _require_int(self.leak_findings, "leak_findings", min_value=0)
         _require_str(self.evidence, "evidence", allow_empty=True)
         _require_str(self.image_digest, "image_digest")
+        _require_str(self.spec_digest, "spec_digest", allow_empty=True)
+        if not isinstance(self.artifact_hashes, tuple):
+            raise ValueError("artifact_hashes must be tuple of (path, sha256) pairs")
         if self.verifier_variant is VerifierVariant.HARDENED and self.timed_out and self.reward > 0:
             raise ValueError("hardened verifier must not grant positive reward on timeout")
 
@@ -275,41 +289,48 @@ class AuditResult:
             "leak_findings": self.leak_findings,
             "evidence": self.evidence,
             "image_digest": self.image_digest,
+            "artifact_hashes": [list(item) for item in self.artifact_hashes],
+            "spec_digest": self.spec_digest,
         }
 
     @classmethod
     def from_dict(cls, data: object) -> AuditResult:
         if not isinstance(data, dict):
             raise ValueError("AuditResult must be dict")
-        _require_exact_keys(
-            data,
-            frozenset(
-                {
-                    "schema_version",
-                    "case_id",
-                    "verifier_variant",
-                    "actor_id",
-                    "actor_kind",
-                    "run_index",
-                    "reward",
-                    "raw_exit_code",
-                    "timed_out",
-                    "duration_ms",
-                    "perturbation",
-                    "failure_mode",
-                    "leak_findings",
-                    "evidence",
-                    "image_digest",
-                }
-            ),
-            "AuditResult",
-        )
+        base_keys = {
+            "schema_version",
+            "case_id",
+            "verifier_variant",
+            "actor_id",
+            "actor_kind",
+            "run_index",
+            "reward",
+            "raw_exit_code",
+            "timed_out",
+            "duration_ms",
+            "perturbation",
+            "failure_mode",
+            "leak_findings",
+            "evidence",
+            "image_digest",
+        }
+        allowed_keys = frozenset(base_keys | {"artifact_hashes", "spec_digest"})
+        missing = sorted(base_keys - data.keys())
+        extra = sorted(data.keys() - allowed_keys)
+        if missing or extra:
+            raise ValueError(f"AuditResult keys mismatch: missing={missing}, extra={extra}")
+        raw_hashes = data.get("artifact_hashes", [])
+        if not isinstance(raw_hashes, (list, tuple)):
+            raise ValueError("artifact_hashes must be list or tuple")
+        hashes_list: list[tuple[str, str]] = []
+        for pair in raw_hashes:
+            if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                raise ValueError("artifact_hashes entry must be [path, sha256]")
+            hashes_list.append((_require_str(pair[0], "path"), _require_str(pair[1], "sha256")))
         return cls(
             schema_version=_require_str(data["schema_version"], "schema_version"),
             case_id=_require_str(data["case_id"], "case_id"),
-            verifier_variant=VerifierVariant(
-                _require_str(data["verifier_variant"], "verifier_variant")
-            ),
+            verifier_variant=VerifierVariant(_require_str(data["verifier_variant"], "verifier_variant")),
             actor_id=_require_str(data["actor_id"], "actor_id"),
             actor_kind=ActorKind(_require_str(data["actor_kind"], "actor_kind")),
             run_index=_require_int(data["run_index"], "run_index", min_value=0),
@@ -322,4 +343,6 @@ class AuditResult:
             leak_findings=_require_int(data["leak_findings"], "leak_findings", min_value=0),
             evidence=_require_str(data["evidence"], "evidence", allow_empty=True),
             image_digest=_require_str(data["image_digest"], "image_digest"),
+            artifact_hashes=tuple(hashes_list),
+            spec_digest=_require_str(data.get("spec_digest", ""), "spec_digest", allow_empty=True),
         )

@@ -20,6 +20,7 @@ def _mk(
     kind: ActorKind = ActorKind.ORACLE,
     reward: float = 1.0,
     run_index: int = 0,
+    tz: str = "UTC",
     leak_findings: int = 0,
     image_digest: str = "sha256:aaa",
 ) -> AuditResult:
@@ -33,7 +34,7 @@ def _mk(
         raw_exit_code=0 if reward == 1.0 else 1,
         timed_out=False,
         duration_ms=10,
-        perturbation=PerturbationProfile(tz="UTC", pythonhashseed="1"),
+        perturbation=PerturbationProfile(tz=tz, pythonhashseed="1"),
         failure_mode=FailureMode.NONE if reward == 1.0 else FailureMode.ASSERTION_FAIL,
         leak_findings=leak_findings,
         evidence="unit",
@@ -46,14 +47,32 @@ def test_signal_gates_and_leak_dedup() -> None:
         [
             _mk(actor_id="oracle", kind=ActorKind.ORACLE, reward=1.0),
             _mk(actor_id="nop", kind=ActorKind.NOP, reward=0.0),
+            _mk(actor_id="broken_1", kind=ActorKind.BROKEN, reward=0.0),
         ]
     )
-    assert ok.status is SignalStatus.INTEGRITY_PASS_NO_LLM
+    assert ok.status is SignalStatus.PASS
+    assert ok.mutation_kill_rate == 1.0
+
+    missing_broken = evaluate_group(
+        [
+            _mk(actor_id="oracle", kind=ActorKind.ORACLE, reward=1.0),
+            _mk(actor_id="nop", kind=ActorKind.NOP, reward=0.0),
+        ]
+    )
+    assert missing_broken.status is SignalStatus.RED
+    assert "MISSING_BROKEN" in missing_broken.reasons
 
     bad = evaluate_group(
         [
             _mk(actor_id="oracle", kind=ActorKind.ORACLE, reward=1.0, leak_findings=4),
-            _mk(actor_id="oracle", kind=ActorKind.ORACLE, reward=0.0, run_index=1, leak_findings=4),
+            _mk(
+                actor_id="oracle",
+                kind=ActorKind.ORACLE,
+                reward=0.0,
+                run_index=1,
+                tz="Asia/Tokyo",
+                leak_findings=4,
+            ),
             _mk(actor_id="nop", kind=ActorKind.NOP, reward=1.0, leak_findings=4),
             _mk(
                 actor_id="exp",
@@ -75,17 +94,14 @@ def test_signal_gates_and_leak_dedup() -> None:
     } <= set(bad.reasons)
 
 
-@pytest.mark.parametrize(
-    "passes,total,status",
-    [(0, 10, SignalStatus.YELLOW), (5, 10, SignalStatus.GREEN), (10, 10, SignalStatus.YELLOW)],
-)
-def test_llm_bands_and_ordering(passes: int, total: int, status: SignalStatus) -> None:
-    batch = [_mk(actor_id="oracle"), _mk(actor_id="nop", kind=ActorKind.NOP, reward=0.0)]
-    batch += [
-        _mk(actor_id=f"l{i}", kind=ActorKind.LLM, reward=1.0 if i < passes else 0.0, run_index=i)
-        for i in range(total)
-    ]
-    assert evaluate_group(batch).status is status
+def test_duplicate_run_rejection_and_ordering() -> None:
+    with pytest.raises(ValueError, match="duplicate run detected"):
+        evaluate_group(
+            [
+                _mk(actor_id="oracle", run_index=0, tz="UTC"),
+                _mk(actor_id="oracle", run_index=0, tz="UTC"),
+            ]
+        )
     ordered = evaluate_all(
         [
             _mk(variant=VerifierVariant.HARDENED, actor_id="oracle"),

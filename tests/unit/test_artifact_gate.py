@@ -32,6 +32,10 @@ def _build_tar(entries: list[tuple[str, bytes | None, str]]) -> bytes:
             elif kind == "dir":
                 info.type = tarfile.DIRTYPE
                 tf.addfile(info)
+            elif kind == "lnk":
+                info.type = tarfile.LNKTYPE
+                info.linkname = "other.py"
+                tf.addfile(info)
             else:
                 info.type = tarfile.SYMTYPE
                 info.linkname = kind
@@ -56,6 +60,7 @@ def test_extract_tar_valid_and_member_cap(tmp_path: Path) -> None:
     "bad_entries,match",
     [
         ([("triage.py", None, "/etc/passwd")], "link"),
+        ([("triage.py", None, "lnk")], "link"),
         ([("triage.py", None, "fifo")], "non-regular"),
         ([("../triage.py", b"x", "reg")], "traversal"),
         ([("conftest.py", b"x", "reg")], "hook"),
@@ -87,3 +92,17 @@ def test_extract_directory_rejects_symlink_and_hook(tmp_path: Path) -> None:
     (src_hook / "conftest.py").write_text("pass\n", encoding="utf-8")
     with pytest.raises(ArtifactPolicyError, match="hook"):
         extract_directory(src_hook, ("triage.py",), tmp_path / "s2")
+
+
+def test_target_rel_path_mapping(tmp_path: Path) -> None:
+    payload = b"print('nested')\n"
+    raw = _build_tar([("./app.py", payload, "reg")])
+    stage = tmp_path / "stage_nested"
+    manifest = extract_tar_bytes(
+        raw,
+        ("sub/app.py",),
+        stage,
+        target_rel_path="sub/app.py",
+    )
+    assert manifest == {"sub/app.py": hashlib.sha256(payload).hexdigest()}
+    assert (stage / "sub/app.py").read_bytes() == payload

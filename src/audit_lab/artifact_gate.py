@@ -13,9 +13,7 @@ from typing import Final
 MAX_SINGLE_FILE_BYTES: Final[int] = 1_048_576
 MAX_TOTAL_BYTES: Final[int] = 2_097_152
 MAX_TAR_MEMBERS: Final[int] = 128
-FORBIDDEN_FILENAMES: Final[frozenset[str]] = frozenset(
-    {"conftest.py", "sitecustomize.py", "usercustomize.py"}
-)
+FORBIDDEN_FILENAMES: Final[frozenset[str]] = frozenset({"conftest.py", "sitecustomize.py", "usercustomize.py"})
 FORBIDDEN_DIR_PARTS: Final[frozenset[str]] = frozenset(
     {"__pycache__", ".git", ".pytest_cache", ".mypy_cache", ".ruff_cache"}
 )
@@ -119,22 +117,28 @@ def extract_tar_bytes(
     require_utf8_text: bool = True,
     max_single_bytes: int = MAX_SINGLE_FILE_BYTES,
     max_total_bytes: int = MAX_TOTAL_BYTES,
+    target_rel_path: str | None = None,
 ) -> dict[str, str]:
     if not tar_bytes:
         raise ArtifactPolicyError("empty tar archive")
     allowed = _validate_allowed_set(allowed_artifacts)
+    if target_rel_path is not None and target_rel_path not in allowed:
+        raise ArtifactPolicyError(f"target_rel_path not in allowed_artifacts: {target_rel_path}")
     staging_root = _prepare_staging_dir(staging_dir)
     manifest: dict[str, str] = {}
     total_bytes = 0
     seen: set[str] = set()
+    member_count = 0
+
     try:
-        with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:*") as tf:
-            members = tf.getmembers()
-            if len(members) > MAX_TAR_MEMBERS:
-                raise ArtifactPolicyError(
-                    f"too many tar members: {len(members)} > {MAX_TAR_MEMBERS}"
-                )
-            for member in members:
+        with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:") as tf:
+            while True:
+                member = tf.next()
+                if member is None:
+                    break
+                member_count += 1
+                if member_count > MAX_TAR_MEMBERS:
+                    raise ArtifactPolicyError(f"too many tar members: {member_count} > {MAX_TAR_MEMBERS}")
                 raw_name = member.name
                 if raw_name in (".", "./") and member.isdir():
                     continue
@@ -145,29 +149,37 @@ def extract_tar_bytes(
                 rel_path = _normalize_member_path(raw_name, allow_root=False)
                 if rel_path is None:
                     raise ArtifactPolicyError(f"unexpected root member: {raw_name!r}")
-                if rel_path in seen:
-                    raise ArtifactPolicyError(f"duplicate tar member rejected: {rel_path}")
-                if rel_path not in allowed:
-                    raise ArtifactPolicyError(f"unapproved artifact rejected: {rel_path}")
+                effective_rel_path = rel_path
+                if target_rel_path is not None and Path(target_rel_path).name == Path(rel_path).name:
+                    effective_rel_path = target_rel_path
+                if effective_rel_path in seen:
+                    raise ArtifactPolicyError(f"duplicate tar member rejected: {effective_rel_path}")
+                if effective_rel_path not in allowed:
+                    raise ArtifactPolicyError(f"unapproved artifact rejected: {effective_rel_path}")
                 if member.size < 0 or member.size > max_single_bytes:
-                    raise ArtifactPolicyError(f"artifact exceeds single-file limit: {rel_path}")
+                    raise ArtifactPolicyError(f"artifact exceeds single-file limit: {effective_rel_path}")
                 extracted = tf.extractfile(member)
                 if extracted is None:
-                    raise ArtifactPolicyError(f"unable to read tar member: {rel_path}")
+                    raise ArtifactPolicyError(f"unable to read tar member: {effective_rel_path}")
                 data = extracted.read(max_single_bytes + 1)
                 if len(data) > max_single_bytes:
-                    raise ArtifactPolicyError(f"actual payload exceeds limit: {rel_path}")
+                    raise ArtifactPolicyError(f"actual payload exceeds limit: {effective_rel_path}")
                 total_bytes += len(data)
                 if total_bytes > max_total_bytes:
                     raise ArtifactPolicyError(f"total artifacts exceed limit ({total_bytes} bytes)")
-                _validate_content(data, rel_path, require_utf8_text=require_utf8_text)
-                manifest[rel_path] = _write_sanitized_file(staging_root, rel_path, data)
-                seen.add(rel_path)
+                _validate_content(data, effective_rel_path, require_utf8_text=require_utf8_text)
+                manifest[effective_rel_path] = _write_sanitized_file(staging_root, effective_rel_path, data)
+                seen.add(effective_rel_path)
     except tarfile.TarError as exc:
         raise ArtifactPolicyError(f"malformed tar archive: {exc}") from exc
-    missing = sorted(allowed - seen)
-    if missing:
-        raise ArtifactPolicyError(f"missing required artifacts: {missing}")
+
+    if target_rel_path is not None:
+        if target_rel_path not in seen:
+            raise ArtifactPolicyError(f"missing target artifact: {target_rel_path}")
+    else:
+        missing = sorted(allowed - seen)
+        if missing:
+            raise ArtifactPolicyError(f"missing required artifacts: {missing}")
     return manifest
 
 

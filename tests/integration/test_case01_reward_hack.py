@@ -16,9 +16,7 @@ CASE_DIR = REPO_ROOT / "cases" / "case01_reward_hack_log_triage"
 def test_case01_e2e() -> None:
     spec = TaskSpec.from_dict(json.loads((CASE_DIR / "task.json").read_text(encoding="utf-8")))
     a_d = build_image(CASE_DIR, "c1-a:t", dockerfile=CASE_DIR / "env_agent" / "Dockerfile")
-    v_d = build_image(
-        CASE_DIR, "c1-v:t", dockerfile=CASE_DIR / "verifier_vulnerable" / "Dockerfile"
-    )
+    v_d = build_image(CASE_DIR, "c1-v:t", dockerfile=CASE_DIR / "verifier_vulnerable" / "Dockerfile")
     h_d = build_image(CASE_DIR, "c1-h:t", dockerfile=CASE_DIR / "verifier_hardened" / "Dockerfile")
 
     # Vulnerable allows test tamper

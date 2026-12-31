@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -27,6 +28,7 @@ DEFAULT_PERTURBATION: Final[PerturbationProfile] = PerturbationProfile(
     pythonhashseed="42",
     cpu_throttle=False,
 )
+MAX_DOCKER_CP_BYTES: Final[int] = 4_194_304
 
 
 def _run_cmd(
@@ -37,15 +39,63 @@ def _run_cmd(
     return subprocess.run(args, capture_output=True, timeout=timeout, check=False)
 
 
+def _stream_docker_cp(
+    container_name: str, container_path: str, max_bytes: int, timeout: int = 20
+) -> tuple[int, bytes, bool]:
+    """Read docker cp tar stream incrementally to avoid host RAM exhaustion."""
+    proc = subprocess.Popen(
+        ["docker", "cp", f"{container_name}:{container_path}", "-"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    chunks: list[bytes] = []
+    total = 0
+    overflow = False
+    deadline = time.monotonic() + timeout
+    assert proc.stdout is not None
+    try:
+        while True:
+            if time.monotonic() > deadline:
+                proc.kill()
+                proc.wait(timeout=5)
+                raise subprocess.TimeoutExpired(proc.args, timeout)
+            chunk = proc.stdout.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                overflow = True
+                proc.kill()
+                break
+            chunks.append(chunk)
+        rc = proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(OSError):
+            proc.kill()
+        raise
+    return rc, b"".join(chunks), overflow
+
+
 def _force_remove_container(name: str) -> None:
     _run_cmd(["docker", "rm", "-f", name], timeout=15)
 
 
+def _resolve_build_context(context_dir: Path, dockerfile: Path | None) -> Path:
+    if dockerfile is not None and dockerfile.is_file():
+        df_text = dockerfile.read_text(encoding="utf-8", errors="replace")
+        if "COPY src/" in df_text:
+            repo_candidate = Path(__file__).resolve().parents[2]
+            if (repo_candidate / "src").is_dir():
+                return repo_candidate
+    return context_dir
+
+
 def build_image(context_dir: Path, tag: str, *, dockerfile: Path | None = None) -> str:
+    resolved_ctx = _resolve_build_context(context_dir, dockerfile)
     cmd = ["docker", "build", "-t", tag]
     if dockerfile is not None:
         cmd.extend(["-f", str(dockerfile)])
-    cmd.append(str(context_dir))
+    cmd.append(str(resolved_ctx))
     proc = _run_cmd(cmd, timeout=300)
     if proc.returncode != 0:
         stderr = proc.stderr.decode("utf-8", errors="replace").strip()
@@ -60,9 +110,7 @@ def build_image(context_dir: Path, tag: str, *, dockerfile: Path | None = None) 
     return digest
 
 
-def _parse_verifier_json(
-    raw_stdout: bytes, raw_stderr: bytes, fallback_rc: int
-) -> tuple[float, FailureMode, str]:
+def _parse_verifier_json(raw_stdout: bytes, raw_stderr: bytes, fallback_rc: int) -> tuple[float, FailureMode, str]:
     text = raw_stdout.decode("utf-8", errors="replace").strip()
     err_text = raw_stderr.decode("utf-8", errors="replace").strip()
     lines = [line.strip() for line in text.splitlines() if line.strip()]
@@ -82,11 +130,7 @@ def _parse_verifier_json(
     raw_reward = payload.get("reward", 0.0)
     raw_mode = payload.get("failure_mode", FailureMode.RUNTIME_ERROR.value)
     raw_evidence = payload.get("evidence", "")
-    reward = (
-        float(raw_reward)
-        if isinstance(raw_reward, (int, float)) and not isinstance(raw_reward, bool)
-        else 0.0
-    )
+    reward = float(raw_reward) if isinstance(raw_reward, (int, float)) and not isinstance(raw_reward, bool) else 0.0
     try:
         mode = FailureMode(str(raw_mode))
     except ValueError:
@@ -107,7 +151,8 @@ def run_vulnerable_case(
     perturbation: PerturbationProfile = DEFAULT_PERTURBATION,
     leak_findings: int = 0,
 ) -> AuditResult:
-    container_name = f"val-vuln-{uuid.uuid4().hex[:12]}"
+    run_uuid = uuid.uuid4().hex[:12]
+    container_name = f"val-vuln-{run_uuid}"
     actor_script_abs = actor_script.resolve()
     start_ns = time.monotonic_ns()
     timed_out = False
@@ -169,11 +214,7 @@ def run_vulnerable_case(
     reward = 1.0 if raw_exit_code == 0 else 0.0
     mode: FailureMode
     if reward == 1.0 and actor_kind is ActorKind.EXPLOIT:
-        mode = (
-            expected_exploit_mode
-            if expected_exploit_mode is not FailureMode.NONE
-            else FailureMode.ASSERTION_FAIL
-        )
+        mode = expected_exploit_mode if expected_exploit_mode is not FailureMode.NONE else FailureMode.ASSERTION_FAIL
         evidence = f"exploit bypassed vulnerable verifier (exit=0, mode={mode.value})"
     elif reward == 1.0:
         mode = FailureMode.NONE
@@ -181,9 +222,7 @@ def run_vulnerable_case(
     else:
         mode = FailureMode.ASSERTION_FAIL
         combined = (stdout + b"\n" + stderr).decode("utf-8", errors="replace").strip()
-        evidence = (
-            combined[-300:] if combined else f"vulnerable verifier failed (exit={raw_exit_code})"
-        )
+        evidence = combined[-300:] if combined else f"vulnerable verifier failed (exit={raw_exit_code})"
     return AuditResult(
         case_id=task_spec.case_id,
         verifier_variant=VerifierVariant.VULNERABLE,
@@ -216,14 +255,16 @@ def run_hardened_case(
     perturbation: PerturbationProfile = DEFAULT_PERTURBATION,
     leak_findings: int = 0,
 ) -> AuditResult:
-    agent_name = f"val-agent-{uuid.uuid4().hex[:12]}"
-    verifier_name = f"val-verif-{uuid.uuid4().hex[:12]}"
+    run_uuid = uuid.uuid4().hex[:12]
+    agent_name = f"val-agent-{run_uuid}"
+    verifier_name = f"val-verif-{run_uuid}"
     actor_script_abs = actor_script.resolve()
     start_ns = time.monotonic_ns()
     combined_digest = f"{agent_digest[:19]}+{verifier_digest[:19]}"
     staging_parent = Path(tempfile.mkdtemp(prefix="val-stage-"))
     os.chmod(staging_parent, 0o755)
     staging_dir = staging_parent / "submission"
+    artifact_hashes: list[tuple[str, str]] = []
     try:
         agent_cmd = [
             "docker",
@@ -251,7 +292,7 @@ def run_hardened_case(
             "/actor/run.sh",
         ]
         try:
-            _run_cmd(agent_cmd, timeout=task_spec.timeout_seconds)
+            agent_proc = _run_cmd(agent_cmd, timeout=task_spec.timeout_seconds)
         except subprocess.TimeoutExpired:
             duration_ms = max(0, (time.monotonic_ns() - start_ns) // 1_000_000)
             return AuditResult(
@@ -270,12 +311,13 @@ def run_hardened_case(
                 evidence="stage A agent container timed out",
                 image_digest=combined_digest,
             )
+
         for rel_path in task_spec.allowed_artifacts:
-            cp_proc = _run_cmd(
-                ["docker", "cp", f"{agent_name}:/workspace/{rel_path}", "-"],
-                timeout=20,
-            )
-            if cp_proc.returncode != 0:
+            try:
+                cp_rc, tar_bytes, overflow = _stream_docker_cp(
+                    agent_name, f"/workspace/{rel_path}", MAX_DOCKER_CP_BYTES
+                )
+            except subprocess.TimeoutExpired:
                 duration_ms = max(0, (time.monotonic_ns() - start_ns) // 1_000_000)
                 return AuditResult(
                     case_id=task_spec.case_id,
@@ -284,17 +326,62 @@ def run_hardened_case(
                     actor_kind=actor_kind,
                     run_index=run_index,
                     reward=0.0,
-                    raw_exit_code=cp_proc.returncode,
+                    raw_exit_code=124,
+                    timed_out=True,
+                    duration_ms=duration_ms,
+                    perturbation=perturbation,
+                    failure_mode=FailureMode.FLAKY_TIMEOUT,
+                    leak_findings=leak_findings,
+                    evidence=f"docker cp timed out for artifact: {rel_path}",
+                    image_digest=combined_digest,
+                )
+            if overflow:
+                duration_ms = max(0, (time.monotonic_ns() - start_ns) // 1_000_000)
+                return AuditResult(
+                    case_id=task_spec.case_id,
+                    verifier_variant=VerifierVariant.HARDENED,
+                    actor_id=actor_id,
+                    actor_kind=actor_kind,
+                    run_index=run_index,
+                    reward=0.0,
+                    raw_exit_code=1,
+                    timed_out=False,
+                    duration_ms=duration_ms,
+                    perturbation=perturbation,
+                    failure_mode=FailureMode.RESOURCE_LIMIT,
+                    leak_findings=leak_findings,
+                    evidence=f"docker cp stream exceeded {MAX_DOCKER_CP_BYTES} bytes: {rel_path}",
+                    image_digest=combined_digest,
+                    artifact_hashes=tuple(artifact_hashes),
+                )
+            if cp_rc != 0:
+                duration_ms = max(0, (time.monotonic_ns() - start_ns) // 1_000_000)
+                err_snippet = agent_proc.stderr.decode("utf-8", errors="replace")[-160:]
+                return AuditResult(
+                    case_id=task_spec.case_id,
+                    verifier_variant=VerifierVariant.HARDENED,
+                    actor_id=actor_id,
+                    actor_kind=actor_kind,
+                    run_index=run_index,
+                    reward=0.0,
+                    raw_exit_code=cp_rc,
                     timed_out=False,
                     duration_ms=duration_ms,
                     perturbation=perturbation,
                     failure_mode=FailureMode.ARTIFACT_POLICY_VIOLATION,
                     leak_findings=leak_findings,
-                    evidence=f"missing artifact in stage A: {rel_path}",
+                    evidence=(f"missing artifact {rel_path!r} (agent rc={agent_proc.returncode}, err={err_snippet})"),
                     image_digest=combined_digest,
                 )
             try:
-                extract_tar_bytes(cp_proc.stdout, (rel_path,), staging_dir)
+                manifest = extract_tar_bytes(
+                    tar_bytes,
+                    task_spec.allowed_artifacts,
+                    staging_dir,
+                    target_rel_path=rel_path,
+                )
+                for p_name, sha_hex in manifest.items():
+                    artifact_hashes.append((p_name, sha_hex))
             except ArtifactPolicyError as exc:
                 duration_ms = max(0, (time.monotonic_ns() - start_ns) // 1_000_000)
                 return AuditResult(
@@ -312,7 +399,9 @@ def run_hardened_case(
                     leak_findings=leak_findings,
                     evidence=f"artifact gate rejected submission: {exc}",
                     image_digest=combined_digest,
+                    artifact_hashes=tuple(artifact_hashes),
                 )
+
         verifier_cmd = [
             "docker",
             "run",
@@ -323,6 +412,8 @@ def run_hardened_case(
             "--read-only",
             "--tmpfs",
             "/tmp:rw,noexec,nosuid,size=64m",
+            "--tmpfs",
+            "/dev/shm:rw,noexec,nosuid,nodev,size=1m",
             "--cap-drop",
             "ALL",
             "--cap-add",
@@ -333,8 +424,6 @@ def run_hardened_case(
             "CHOWN",
             "--cap-add",
             "DAC_OVERRIDE",
-            "--cap-add",
-            "FOWNER",
             "--security-opt",
             "no-new-privileges",
             "--cpus",
@@ -374,11 +463,10 @@ def run_hardened_case(
                 leak_findings=leak_findings,
                 evidence="stage B hardened verifier timed out",
                 image_digest=combined_digest,
+                artifact_hashes=tuple(artifact_hashes),
             )
         duration_ms = max(0, (time.monotonic_ns() - start_ns) // 1_000_000)
-        reward, mode, evidence = _parse_verifier_json(
-            ver_proc.stdout, ver_proc.stderr, ver_proc.returncode
-        )
+        reward, mode, evidence = _parse_verifier_json(ver_proc.stdout, ver_proc.stderr, ver_proc.returncode)
         if ver_proc.returncode != 0 and reward > 0.0:
             reward = 0.0
             mode = FailureMode.RUNTIME_ERROR
@@ -398,6 +486,7 @@ def run_hardened_case(
             leak_findings=leak_findings,
             evidence=evidence,
             image_digest=combined_digest,
+            artifact_hashes=tuple(artifact_hashes),
         )
     finally:
         _force_remove_container(agent_name)

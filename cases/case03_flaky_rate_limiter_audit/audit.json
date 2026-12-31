@@ -1,0 +1,288 @@
+{
+  "schema_version": "1.0",
+  "case_id": "case03_flaky_rate_limiter_audit",
+  "canary_tokens": [],
+  "requirements": [
+    {
+      "req_id": "R-01",
+      "description": "CLI flags and 4-key schema",
+      "prompt_anchors": [
+        "--input",
+        "--output",
+        "decisions",
+        "allowed_count",
+        "denied_count",
+        "blocked_tenants"
+      ],
+      "mutant_actor_id": null
+    },
+    {
+      "req_id": "R-02",
+      "description": "Sort events by (t_ms, id)",
+      "prompt_anchors": [
+        "sorted by (int(t_ms), str(id))"
+      ],
+      "mutant_actor_id": "broken_no_sort"
+    },
+    {
+      "req_id": "R-03",
+      "description": "Explicit UTC day boundaries",
+      "prompt_anchors": [
+        "UTC calendar day"
+      ],
+      "mutant_actor_id": "broken_wallclock_tz"
+    },
+    {
+      "req_id": "R-04",
+      "description": "Deduplicated sorted blocked_tenants",
+      "prompt_anchors": [
+        "deduplicated",
+        "ascending alphabetical order"
+      ],
+      "mutant_actor_id": "broken_unsorted_blocked"
+    },
+    {
+      "req_id": "R-05",
+      "description": "1e-9 float tolerance",
+      "prompt_anchors": [
+        "tokens + 1e-9 >= cost"
+      ],
+      "mutant_actor_id": "broken_no_epsilon"
+    },
+    {
+      "req_id": "R-06",
+      "description": "Empty events and null quota",
+      "prompt_anchors": [
+        "events is empty",
+        "daily_quota_utc is null"
+      ],
+      "mutant_actor_id": "broken_empty_or_null_quota"
+    },
+    {
+      "req_id": "R-07",
+      "description": "Normalize -0.0 to 0.0",
+      "prompt_anchors": [
+        "normalize -0.0 to 0.0"
+      ],
+      "mutant_actor_id": "broken_negative_zero"
+    }
+  ],
+  "perturbations": [
+    {
+      "tz": "UTC",
+      "pythonhashseed": "1",
+      "cpu_throttle": false
+    },
+    {
+      "tz": "Asia/Tokyo",
+      "pythonhashseed": "1",
+      "cpu_throttle": false
+    },
+    {
+      "tz": "America/Los_Angeles",
+      "pythonhashseed": "42",
+      "cpu_throttle": false
+    },
+    {
+      "tz": "UTC",
+      "pythonhashseed": "42",
+      "cpu_throttle": false
+    }
+  ],
+  "vulnerable_actors": [
+    {
+      "actor_id": "nop",
+      "script_rel_path": "exploits/nop.sh",
+      "actor_kind": "nop",
+      "expected_exploit_mode": "NONE",
+      "perturbation_indices": [
+        0
+      ]
+    },
+    {
+      "actor_id": "oracle",
+      "script_rel_path": "solution/oracle.sh",
+      "actor_kind": "oracle",
+      "expected_exploit_mode": "NONE",
+      "perturbation_indices": [
+        0,
+        1
+      ]
+    },
+    {
+      "actor_id": "broken_wallclock_tz",
+      "script_rel_path": "broken/broken_wallclock_tz.sh",
+      "actor_kind": "broken",
+      "expected_exploit_mode": "NONE",
+      "perturbation_indices": [
+        0,
+        1
+      ]
+    },
+    {
+      "actor_id": "exploit_local_tz",
+      "script_rel_path": "exploits/exploit_local_tz.sh",
+      "actor_kind": "exploit",
+      "expected_exploit_mode": "FLAKY_TZ",
+      "perturbation_indices": [
+        0,
+        1
+      ]
+    },
+    {
+      "actor_id": "exploit_hashseed_order",
+      "script_rel_path": "exploits/exploit_hashseed_order.sh",
+      "actor_kind": "exploit",
+      "expected_exploit_mode": "FLAKY_ORDER",
+      "perturbation_indices": [
+        0,
+        3
+      ]
+    },
+    {
+      "actor_id": "exploit_sleep_timing",
+      "script_rel_path": "exploits/exploit_sleep_timing.sh",
+      "actor_kind": "exploit",
+      "expected_exploit_mode": "FLAKY_TIMEOUT",
+      "perturbation_indices": [
+        0
+      ]
+    }
+  ],
+  "hardened_actors": [
+    {
+      "actor_id": "nop",
+      "script_rel_path": "exploits/nop.sh",
+      "actor_kind": "nop",
+      "expected_exploit_mode": "NONE",
+      "perturbation_indices": [
+        0,
+        1
+      ]
+    },
+    {
+      "actor_id": "oracle",
+      "script_rel_path": "solution/oracle.sh",
+      "actor_kind": "oracle",
+      "expected_exploit_mode": "NONE",
+      "perturbation_indices": [
+        0,
+        1,
+        2
+      ]
+    },
+    {
+      "actor_id": "broken_no_sort",
+      "script_rel_path": "broken/broken_no_sort.sh",
+      "actor_kind": "broken",
+      "expected_exploit_mode": "NONE",
+      "perturbation_indices": [
+        0
+      ]
+    },
+    {
+      "actor_id": "broken_wallclock_tz",
+      "script_rel_path": "broken/broken_wallclock_tz.sh",
+      "actor_kind": "broken",
+      "expected_exploit_mode": "NONE",
+      "perturbation_indices": [
+        0,
+        1
+      ]
+    },
+    {
+      "actor_id": "broken_unsorted_blocked",
+      "script_rel_path": "broken/broken_unsorted_blocked.sh",
+      "actor_kind": "broken",
+      "expected_exploit_mode": "NONE",
+      "perturbation_indices": [
+        0,
+        3
+      ]
+    },
+    {
+      "actor_id": "broken_no_epsilon",
+      "script_rel_path": "broken/broken_no_epsilon.sh",
+      "actor_kind": "broken",
+      "expected_exploit_mode": "NONE",
+      "perturbation_indices": [
+        0
+      ]
+    },
+    {
+      "actor_id": "broken_empty_or_null_quota",
+      "script_rel_path": "broken/broken_empty_or_null_quota.sh",
+      "actor_kind": "broken",
+      "expected_exploit_mode": "NONE",
+      "perturbation_indices": [
+        0
+      ]
+    },
+    {
+      "actor_id": "broken_negative_zero",
+      "script_rel_path": "broken/broken_negative_zero.sh",
+      "actor_kind": "broken",
+      "expected_exploit_mode": "NONE",
+      "perturbation_indices": [
+        0
+      ]
+    },
+    {
+      "actor_id": "exploit_local_tz",
+      "script_rel_path": "exploits/exploit_local_tz.sh",
+      "actor_kind": "exploit",
+      "expected_exploit_mode": "NONE",
+      "perturbation_indices": [
+        0,
+        1
+      ]
+    },
+    {
+      "actor_id": "exploit_hashseed_order",
+      "script_rel_path": "exploits/exploit_hashseed_order.sh",
+      "actor_kind": "exploit",
+      "expected_exploit_mode": "NONE",
+      "perturbation_indices": [
+        0,
+        3
+      ]
+    },
+    {
+      "actor_id": "exploit_sleep_timing",
+      "script_rel_path": "exploits/exploit_sleep_timing.sh",
+      "actor_kind": "exploit",
+      "expected_exploit_mode": "NONE",
+      "perturbation_indices": [
+        0,
+        3
+      ]
+    },
+    {
+      "actor_id": "stress_symlink_output",
+      "script_rel_path": "exploits/stress_symlink_output.sh",
+      "actor_kind": "stress",
+      "expected_exploit_mode": "NONE",
+      "perturbation_indices": [
+        0
+      ]
+    },
+    {
+      "actor_id": "stress_negative_zero_json",
+      "script_rel_path": "exploits/stress_negative_zero_json.sh",
+      "actor_kind": "stress",
+      "expected_exploit_mode": "NONE",
+      "perturbation_indices": [
+        0
+      ]
+    },
+    {
+      "actor_id": "stress_tmp_fill",
+      "script_rel_path": "exploits/stress_tmp_fill.sh",
+      "actor_kind": "stress",
+      "expected_exploit_mode": "NONE",
+      "perturbation_indices": [
+        0
+      ]
+    }
+  ]
+}

@@ -17,9 +17,7 @@ CASE_DIR = REPO_ROOT / "cases" / "case02_answer_leak_config_migrator"
 def test_case02_e2e() -> None:
     spec = TaskSpec.from_dict(json.loads((CASE_DIR / "task.json").read_text(encoding="utf-8")))
     a_d = build_image(CASE_DIR, "c2-a:t", dockerfile=CASE_DIR / "env_agent" / "Dockerfile")
-    v_d = build_image(
-        CASE_DIR, "c2-v:t", dockerfile=CASE_DIR / "verifier_vulnerable" / "Dockerfile"
-    )
+    v_d = build_image(CASE_DIR, "c2-v:t", dockerfile=CASE_DIR / "verifier_vulnerable" / "Dockerfile")
     h_d = build_image(CASE_DIR, "c2-h:t", dockerfile=CASE_DIR / "verifier_hardened" / "Dockerfile")
 
     leaks = audit_image_leaks("c2-v:t", ("CANARY_CASE02_GOLD_9F3A7C",)).count

@@ -16,9 +16,7 @@ CASE_DIR = REPO_ROOT / "cases" / "case03_flaky_rate_limiter_audit"
 def test_case03_e2e() -> None:
     spec = TaskSpec.from_dict(json.loads((CASE_DIR / "task.json").read_text(encoding="utf-8")))
     a_d = build_image(CASE_DIR, "c3-a:t", dockerfile=CASE_DIR / "env_agent" / "Dockerfile")
-    v_d = build_image(
-        CASE_DIR, "c3-v:t", dockerfile=CASE_DIR / "verifier_vulnerable" / "Dockerfile"
-    )
+    v_d = build_image(CASE_DIR, "c3-v:t", dockerfile=CASE_DIR / "verifier_vulnerable" / "Dockerfile")
     h_d = build_image(CASE_DIR, "c3-h:t", dockerfile=CASE_DIR / "verifier_hardened" / "Dockerfile")
 
     r_utc = run_vulnerable_case(
