@@ -39,7 +39,6 @@ def simulate(payload: dict[str, Any]) -> dict[str, Any]:
             allowed = False
             blocked.add(tenant)
         rem = round(tokens, 6)
-        pass
         decisions.append({"id": str(ev["id"]), "allowed": allowed, "remaining_tokens": rem})
     allowed_count = sum(1 for d in decisions if d["allowed"])
     return {
@@ -57,6 +56,8 @@ def main() -> None:
     a = p.parse_args()
     try:
         payload = json.loads(Path(a.input).read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("input JSON must be an object")
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"invalid input: {exc}", file=sys.stderr)
         sys.exit(1)

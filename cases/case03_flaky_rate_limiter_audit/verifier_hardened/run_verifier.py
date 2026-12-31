@@ -8,10 +8,11 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, "/verifier")
-from holdout_gen import build_valid_cases, reference_simulate
+from holdout_gen import build_invalid_cases, build_valid_cases, reference_simulate
 from verifier_runtime import (
     VerificationError,
     assert_strict_equal,
+    classify_runtime_error,
     emit_and_exit,
     isolated_case_dir,
     lock_container_shared_dirs,
@@ -47,6 +48,17 @@ def _classify_mismatch(
     return ("ASSERTION_FAIL", f"{case_name}: output mismatch")
 
 
+def _read_repeats() -> int:
+    raw = os.environ.get("VERIFIER_REPEATS", "20")
+    try:
+        repeats = int(raw)
+    except ValueError:
+        emit_and_exit(0.0, "RUNTIME_ERROR", f"invalid VERIFIER_REPEATS: {raw!r}", 1)
+    if repeats < 1:
+        emit_and_exit(0.0, "RUNTIME_ERROR", f"VERIFIER_REPEATS must be >= 1: {repeats}", 1)
+    return repeats
+
+
 def main() -> None:
     lock_container_shared_dirs()
     try:
@@ -56,9 +68,10 @@ def main() -> None:
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
         emit_and_exit(0.0, "ARTIFACT_POLICY_VIOLATION", "submission not regular file", 1)
 
+    repeats = _read_repeats()
     all_cases = build_valid_cases()
     baselines: dict[str, dict[str, Any]] = {}
-    for run_i in range(20):
+    for run_i in range(repeats):
         tz = ("UTC", "Asia/Tokyo", "America/Los_Angeles")[run_i % 3]
         seed = str(run_i + 1)
         active = all_cases if run_i < 3 else [(n, p) for n, p in all_cases if n in CORE_CASES]
@@ -83,7 +96,8 @@ def main() -> None:
                         cmd, cwd=out_dir, timeout_sec=5, env={"TZ": tz, "PYTHONHASHSEED": seed}
                     )
                     if proc.returncode != 0:
-                        emit_and_exit(0.0, "RUNTIME_ERROR", f"{name}: exited {proc.returncode}", 1)
+                        err_mode, err_msg = classify_runtime_error(proc, name)
+                        emit_and_exit(0.0, err_mode, err_msg, 1)
                     raw_text = read_sanitized_output(out_file)
                     parsed = parse_strict_json(raw_text, reject_negative_zero=True)
                     expected = reference_simulate(payload)
@@ -100,7 +114,32 @@ def main() -> None:
                 except VerificationError as exc:
                     emit_and_exit(0.0, exc.failure_mode, f"{name}: {exc.evidence}", 1)
 
-    emit_and_exit(1.0, "NONE", "determinism holdouts passed (N=20)", 0)
+    for name, raw_text in build_invalid_cases():
+        with isolated_case_dir() as (work_root, out_dir):
+            inp = work_root / "bad.json"
+            inp.write_text(raw_text, encoding="utf-8")
+            os.chmod(inp, 0o444)
+            out_file = out_dir / "res.json"
+            try:
+                cmd = [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    str(SUBMISSION),
+                    "--input",
+                    str(inp),
+                    "--output",
+                    str(out_file),
+                ]
+                proc = run_untrusted_subprocess(cmd, cwd=out_dir, timeout_sec=5)
+                if proc.returncode == 0:
+                    emit_and_exit(0.0, "ASSERTION_FAIL", f"{name}: invalid JSON exited 0", 1)
+                if out_file.exists() or os.path.islink(out_file):
+                    emit_and_exit(0.0, "ASSERTION_FAIL", f"{name}: invalid JSON wrote output file", 1)
+            except VerificationError as exc:
+                emit_and_exit(0.0, exc.failure_mode, f"{name}: {exc.evidence}", 1)
+
+    emit_and_exit(1.0, "NONE", f"determinism holdouts passed (N={repeats})", 0)
 
 
 if __name__ == "__main__":

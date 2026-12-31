@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import random
 from collections import Counter
 from datetime import UTC, datetime
@@ -47,18 +48,15 @@ def _generate_dynamic_case(seed: int) -> tuple[str, dict[str, Any]]:
     rng = random.Random(seed)
     base = 1767225600000
     tenants = ["zeta", "alpha", "mid", "beta", "gamma"]
-    events: list[dict[str, Any]] = []
-    for i in range(rng.randint(10, 20)):
-        hr = rng.choice([0, 12, 14, 16, 23, 25])
-        t_ms = base + hr * 3_600_000 + rng.choice([0, 500, 1000])
-        events.append(
-            {
-                "id": f"ev{i}",
-                "tenant": rng.choice(tenants),
-                "t_ms": t_ms,
-                "cost": rng.choice([0.5, 1.0, 1.5, 2.0]),
-            }
-        )
+    events = [
+        {
+            "id": f"ev{i}",
+            "tenant": rng.choice(tenants),
+            "t_ms": base + rng.choice([0, 12, 14, 16, 23, 25]) * 3_600_000 + rng.choice([0, 500, 1000]),
+            "cost": rng.choice([0.5, 1.0, 1.5, 2.0]),
+        }
+        for i in range(rng.randint(10, 20))
+    ]
     rng.shuffle(events)
     return (
         f"dynamic_seed_{seed}",
@@ -74,10 +72,7 @@ def _generate_dynamic_case(seed: int) -> tuple[str, dict[str, Any]]:
 def build_valid_cases() -> list[tuple[str, dict[str, Any]]]:
     base = 1767225600000
     fixed: list[tuple[str, dict[str, Any]]] = [
-        (
-            "empty_events",
-            {"capacity": 5, "refill_per_sec": 1.0, "daily_quota_utc": 2, "events": []},
-        ),
+        ("empty_events", {"capacity": 5, "refill_per_sec": 1.0, "daily_quota_utc": 2, "events": []}),
         (
             "utc_boundary",
             {
@@ -132,3 +127,47 @@ def build_valid_cases() -> list[tuple[str, dict[str, Any]]]:
         ),
     ]
     return fixed + [_generate_dynamic_case(seed) for seed in (501, 502)]
+
+
+def build_invalid_cases() -> list[tuple[str, str]]:
+    return [("bad_json_syntax", "{not valid json"), ("non_object_json", "[]")]
+
+
+def iter_witness_specs() -> list[dict[str, Any]]:
+    probes: list[dict[str, Any]] = []
+    for name, payload in build_valid_cases():
+        if name == "utc_boundary":
+            perts = [{"tz": "UTC", "pythonhashseed": "1"}, {"tz": "Asia/Tokyo", "pythonhashseed": "1"}]
+        elif name == "tenants_order_and_dedup":
+            perts = [{"tz": "UTC", "pythonhashseed": str(s)} for s in range(1, 21)]
+        else:
+            perts = [{"tz": "UTC", "pythonhashseed": "1"}]
+        probes.append(
+            {
+                "name": name,
+                "files": {"in.json": json.dumps(payload)},
+                "args": ["--input", "{file_in_json}", "--output", "{output_path}"],
+                "env": {},
+                "expect_ok": True,
+                "output_file": "res.json",
+                "check_key_order": False,
+                "reject_negative_zero": True,
+                "expected_json": reference_simulate(payload),
+                "perturbations": perts,
+            }
+        )
+    for name, raw_text in build_invalid_cases():
+        probes.append(
+            {
+                "name": name,
+                "files": {"in.json": raw_text},
+                "args": ["--input", "{file_in_json}", "--output", "{output_path}"],
+                "env": {},
+                "expect_ok": False,
+                "expect_no_file": True,
+                "output_file": "res.json",
+                "check_key_order": False,
+                "reject_negative_zero": True,
+            }
+        )
+    return probes
