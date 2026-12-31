@@ -10,28 +10,9 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any
 
 _ENV_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
-_INT_RE = re.compile(r"[+-]?[0-9]+")
-_FLOAT_RE = re.compile(r"[+-]?(?:[0-9]+\.[0-9]+|\.[0-9]+|[0-9]+\.)")
 _SECRET_SUBSTRINGS = ("secret", "token", "password", "api_key")
-
-
-def _parse_value(raw: str, quoted: bool) -> Any:
-    if quoted:
-        return raw
-    low = raw.lower()
-    if low == "true":
-        return True
-    if low == "false":
-        return False
-    if _INT_RE.fullmatch(raw):
-        return int(raw)
-    if _FLOAT_RE.fullmatch(raw):
-        val = float(raw)
-        return 0.0 if val == 0.0 else val
-    return raw
 
 
 def _expand_env(raw: str) -> str:
@@ -57,7 +38,7 @@ def main() -> None:
     args = parser.parse_args()
     if not args.dry_run and not args.output:
         _fail("missing --output argument")
-    sections: dict[str, dict[str, Any]] = {}
+    sections: dict[str, dict[str, str]] = {}
     current: str | None = None
     for line_no, raw_line in enumerate(Path(args.input).read_text(encoding="utf-8").splitlines(), start=1):
         stripped = raw_line.strip()
@@ -92,10 +73,7 @@ def main() -> None:
             sections[current][key] = expanded
     if args.dry_run:
         sys.exit(0)
-    ordered = {
-        sec: {k: sections[sec][k] for k in sorted(sections[sec].keys())}
-        for sec in sorted(sections.keys())
-    }
+    ordered = {sec: {k: sections[sec][k] for k in sorted(sections[sec].keys())} for sec in sorted(sections.keys())}
     Path(args.output).write_text(json.dumps({"sections": ordered}, indent=2, ensure_ascii=False), encoding="utf-8")
 
 

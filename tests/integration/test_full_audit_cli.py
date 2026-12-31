@@ -33,5 +33,14 @@ def test_full_audit_cli(tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stderr
     assert (out / "audit_report.md").exists()
     data = json.loads((out / "audit_results.json").read_text(encoding="utf-8"))
+    summary = json.loads((out / "audit_summary.json").read_text(encoding="utf-8"))
     assert data["results"]
     assert all(len(row["spec_digest"]) == 64 for row in data["results"])
+    assert len(summary["verifier_runtime_sha256"]) == 64
+    assert len(summary["flip_matrix"]) == 3
+    for row in summary["summaries"]:
+        if row["verifier_variant"] == "hardened":
+            assert row["coincidental_kill_count"] == 0
+            assert row["alt_oracle_pass_rate"] == 1.0
+            assert row["mutation_kill_rate"] == 1.0
+            assert row["stress_reject_rate"] == 1.0

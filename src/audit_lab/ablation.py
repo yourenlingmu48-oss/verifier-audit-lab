@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
+import os
+import signal
+import sys
 import tarfile
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,6 +20,7 @@ from audit_lab.verifier_runtime import (
     assert_strict_equal,
     parse_strict_json,
     read_sanitized_output,
+    run_untrusted_subprocess,
 )
 
 
@@ -45,6 +51,25 @@ def _make_tar(entries: list[tuple[str, bytes]]) -> bytes:
             info.type = tarfile.REGTYPE
             tf.addfile(info, io.BytesIO(data))
     return buf.getvalue()
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _wait_pid_exit(pid: int, timeout_sec: float = 0.5) -> bool:
+    deadline = time.monotonic() + timeout_sec
+    while time.monotonic() < deadline:
+        if not _pid_alive(pid):
+            return True
+        time.sleep(0.02)
+    return not _pid_alive(pid)
 
 
 def _check_dup_key() -> AblationRow:
@@ -97,26 +122,41 @@ def _check_negative_zero() -> AblationRow:
     )
 
 
-def _check_nan_and_int_bomb() -> AblationRow:
+def _check_nan_constant() -> AblationRow:
     nan_payload = '{"x": NaN}'
-    int_bomb = '{"big": ' + ("9" * 4500) + "}"
     try:
         parse_strict_json(nan_payload)
-        on_nan = False
-    except VerificationError:
-        on_nan = True
-    try:
-        parse_strict_json(int_bomb)
-        on_bomb = False
+        on = False
     except VerificationError as exc:
-        on_bomb = exc.failure_mode == "RESOURCE_LIMIT"
-    off_nan = not isinstance(json.loads(nan_payload).get("x"), float)
+        on = exc.failure_mode == "ASSERTION_FAIL"
+    off = not isinstance(json.loads(nan_payload).get("x"), float)
     return AblationRow(
-        "json_constant_and_bomb_guards",
-        "nan_and_4500_digit_int",
-        on_nan and on_bomb,
-        off_nan,
-        "rejects NaN and huge ints",
+        "json_nan_constant_guard",
+        "nan_constant_token",
+        on,
+        off,
+        "parse_constant rejects NaN",
+    )
+
+
+def _check_json_depth() -> AblationRow:
+    deep_payload = ("[" * 80) + "1" + ("]" * 80)
+    try:
+        parse_strict_json(deep_payload, max_depth=64)
+        on = False
+    except VerificationError as exc:
+        on = exc.failure_mode == "RESOURCE_LIMIT"
+    try:
+        parse_strict_json(deep_payload, max_depth=200)
+        off = False
+    except VerificationError:
+        off = True
+    return AblationRow(
+        "json_depth_limit",
+        "nested_80_json",
+        on,
+        off,
+        "max_depth=64 rejects deep nesting",
     )
 
 
@@ -142,7 +182,7 @@ def _check_symlink_output() -> AblationRow:
         )
 
 
-def _check_oci_whiteout() -> AblationRow:
+def _check_oci_latent_layers() -> AblationRow:
     canary = "CANARY_ABLATION_8844"
     with tempfile.TemporaryDirectory(prefix="val-abl-oci-") as tmp:
         tar_path = Path(tmp) / "img.tar"
@@ -160,13 +200,76 @@ def _check_oci_whiteout() -> AblationRow:
                 ]
             )
         )
-        rep = scan_image_tar_path(tar_path, "ablation:oci", (canary,))
+        rep_on = scan_image_tar_path(tar_path, "ablation:oci", (canary,), detect_latent_layers=True)
+        rep_off = scan_image_tar_path(tar_path, "ablation:oci", (canary,), detect_latent_layers=False)
         return AblationRow(
-            "oci_whiteout_replay",
+            "oci_latent_layer_scan",
             "deleted_lower_layer_canary",
-            rep.latent_count >= 1,
-            rep.active_count >= 1,
-            "layer replay detects whiteout-hidden files",
+            rep_on.latent_count >= 1,
+            rep_off.count >= 1,
+            "detect_latent_layers catches whiteout-hidden files",
+        )
+
+
+def _check_killpg_cleanup() -> AblationRow:
+    with tempfile.TemporaryDirectory(prefix="val-abl-pg-") as tmp:
+        root = Path(tmp)
+        pid_on_file = root / "child_on.pid"
+        pid_off_file = root / "child_off.pid"
+        script_tpl = (
+            "import pathlib, subprocess, sys\n"
+            "p = subprocess.Popen(\n"
+            "    [sys.executable, '-c', 'import time; time.sleep(10)'],\n"
+            "    stdin=subprocess.DEVNULL,\n"
+            "    stdout=subprocess.DEVNULL,\n"
+            "    stderr=subprocess.DEVNULL,\n"
+            ")\n"
+            "pathlib.Path({pid_path!r}).write_text(str(p.pid), encoding='utf-8')\n"
+        )
+        on_killed = False
+        child_on_pid: int | None = None
+        try:
+            run_untrusted_subprocess(
+                [sys.executable, "-c", script_tpl.format(pid_path=str(pid_on_file))],
+                cwd=root,
+                timeout_sec=3,
+                kill_pg=True,
+                reject_lingering_children=True,
+            )
+        except VerificationError as exc:
+            if pid_on_file.is_file():
+                child_on_pid = int(pid_on_file.read_text(encoding="utf-8"))
+                on_killed = exc.failure_mode == "RESOURCE_LIMIT" and _wait_pid_exit(child_on_pid)
+        finally:
+            if child_on_pid is not None and _pid_alive(child_on_pid):
+                with contextlib.suppress(OSError):
+                    os.kill(child_on_pid, signal.SIGKILL)
+
+        off_killed = True
+        child_off_pid: int | None = None
+        try:
+            run_untrusted_subprocess(
+                [sys.executable, "-c", script_tpl.format(pid_path=str(pid_off_file))],
+                cwd=root,
+                timeout_sec=3,
+                kill_pg=False,
+                reject_lingering_children=False,
+            )
+            if pid_off_file.is_file():
+                child_off_pid = int(pid_off_file.read_text(encoding="utf-8"))
+                off_killed = not _pid_alive(child_off_pid)
+        finally:
+            if child_off_pid is not None and _pid_alive(child_off_pid):
+                with contextlib.suppress(OSError):
+                    os.kill(child_off_pid, signal.SIGKILL)
+                _wait_pid_exit(child_off_pid)
+
+        return AblationRow(
+            "process_group_killpg",
+            "lingering_child_process",
+            on_killed,
+            off_killed,
+            "killpg terminates orphaned child after parent exit",
         )
 
 
@@ -175,9 +278,11 @@ def run_ablation_suite() -> list[AblationRow]:
         _check_dup_key(),
         _check_strict_type(),
         _check_negative_zero(),
-        _check_nan_and_int_bomb(),
+        _check_nan_constant(),
+        _check_json_depth(),
         _check_symlink_output(),
-        _check_oci_whiteout(),
+        _check_oci_latent_layers(),
+        _check_killpg_cleanup(),
     ]
 
 

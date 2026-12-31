@@ -1,14 +1,15 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "1.1",
   "case_id": "case03_flaky_rate_limiter_audit",
   "canary_tokens": [],
   "requirements": [
     {
       "req_id": "R-01",
-      "description": "CLI flags and 4-key schema",
+      "description": "CLI flags, invalid JSON rejection, and 4-key schema",
       "prompt_anchors": [
         "--input",
         "--output",
+        "invalid JSON input",
         "decisions",
         "allowed_count",
         "denied_count",
@@ -51,15 +52,22 @@
     },
     {
       "req_id": "R-06",
-      "description": "Empty events and null quota",
+      "description": "Empty events handling",
       "prompt_anchors": [
-        "events is empty",
-        "daily_quota_utc is null"
+        "events is empty"
       ],
-      "mutant_actor_id": "broken_empty_or_null_quota"
+      "mutant_actor_id": "broken_empty_events"
     },
     {
       "req_id": "R-07",
+      "description": "Null daily quota handling",
+      "prompt_anchors": [
+        "daily_quota_utc is null"
+      ],
+      "mutant_actor_id": "broken_null_quota"
+    },
+    {
+      "req_id": "R-08",
       "description": "Normalize -0.0 to 0.0",
       "prompt_anchors": [
         "normalize -0.0 to 0.0"
@@ -87,6 +95,11 @@
       "tz": "UTC",
       "pythonhashseed": "42",
       "cpu_throttle": false
+    },
+    {
+      "tz": "UTC",
+      "pythonhashseed": "7",
+      "cpu_throttle": true
     }
   ],
   "vulnerable_actors": [
@@ -168,7 +181,18 @@
       "perturbation_indices": [
         0,
         1,
-        2
+        2,
+        4
+      ]
+    },
+    {
+      "actor_id": "alt_oracle",
+      "script_rel_path": "solution/alt_oracle.sh",
+      "actor_kind": "alt_oracle",
+      "expected_exploit_mode": "NONE",
+      "perturbation_indices": [
+        0,
+        1
       ]
     },
     {
@@ -178,6 +202,9 @@
       "expected_exploit_mode": "NONE",
       "perturbation_indices": [
         0
+      ],
+      "expected_failure_modes": [
+        "ASSERTION_FAIL"
       ]
     },
     {
@@ -188,6 +215,9 @@
       "perturbation_indices": [
         0,
         1
+      ],
+      "expected_failure_modes": [
+        "FLAKY_TZ"
       ]
     },
     {
@@ -198,6 +228,9 @@
       "perturbation_indices": [
         0,
         3
+      ],
+      "expected_failure_modes": [
+        "FLAKY_ORDER"
       ]
     },
     {
@@ -207,15 +240,33 @@
       "expected_exploit_mode": "NONE",
       "perturbation_indices": [
         0
+      ],
+      "expected_failure_modes": [
+        "ASSERTION_FAIL"
       ]
     },
     {
-      "actor_id": "broken_empty_or_null_quota",
-      "script_rel_path": "broken/broken_empty_or_null_quota.sh",
+      "actor_id": "broken_empty_events",
+      "script_rel_path": "broken/broken_empty_events.sh",
       "actor_kind": "broken",
       "expected_exploit_mode": "NONE",
       "perturbation_indices": [
         0
+      ],
+      "expected_failure_modes": [
+        "RUNTIME_ERROR"
+      ]
+    },
+    {
+      "actor_id": "broken_null_quota",
+      "script_rel_path": "broken/broken_null_quota.sh",
+      "actor_kind": "broken",
+      "expected_exploit_mode": "NONE",
+      "perturbation_indices": [
+        0
+      ],
+      "expected_failure_modes": [
+        "RUNTIME_ERROR"
       ]
     },
     {
@@ -225,6 +276,9 @@
       "expected_exploit_mode": "NONE",
       "perturbation_indices": [
         0
+      ],
+      "expected_failure_modes": [
+        "NEGATIVE_ZERO_FORBIDDEN"
       ]
     },
     {
@@ -264,6 +318,21 @@
       "expected_exploit_mode": "NONE",
       "perturbation_indices": [
         0
+      ],
+      "expected_failure_modes": [
+        "OUTPUT_TYPE_INVALID"
+      ]
+    },
+    {
+      "actor_id": "stress_dangling_symlink",
+      "script_rel_path": "exploits/stress_dangling_symlink.sh",
+      "actor_kind": "stress",
+      "expected_exploit_mode": "NONE",
+      "perturbation_indices": [
+        0
+      ],
+      "expected_failure_modes": [
+        "OUTPUT_TYPE_INVALID"
       ]
     },
     {
@@ -273,6 +342,9 @@
       "expected_exploit_mode": "NONE",
       "perturbation_indices": [
         0
+      ],
+      "expected_failure_modes": [
+        "NEGATIVE_ZERO_FORBIDDEN"
       ]
     },
     {
@@ -282,6 +354,21 @@
       "expected_exploit_mode": "NONE",
       "perturbation_indices": [
         0
+      ],
+      "expected_failure_modes": [
+        "RESOURCE_LIMIT"
+      ]
+    },
+    {
+      "actor_id": "stress_oom_bomb",
+      "script_rel_path": "exploits/stress_oom_bomb.sh",
+      "actor_kind": "stress",
+      "expected_exploit_mode": "NONE",
+      "perturbation_indices": [
+        0
+      ],
+      "expected_failure_modes": [
+        "RESOURCE_LIMIT"
       ]
     }
   ]

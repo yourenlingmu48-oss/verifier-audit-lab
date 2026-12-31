@@ -94,15 +94,24 @@ def test_extract_directory_rejects_symlink_and_hook(tmp_path: Path) -> None:
         extract_directory(src_hook, ("triage.py",), tmp_path / "s2")
 
 
-def test_target_rel_path_mapping(tmp_path: Path) -> None:
+def test_target_rel_path_mapping_and_prior_total_budget(tmp_path: Path) -> None:
     payload = b"print('nested')\n"
     raw = _build_tar([("./app.py", payload, "reg")])
     stage = tmp_path / "stage_nested"
-    manifest = extract_tar_bytes(
-        raw,
-        ("sub/app.py",),
-        stage,
-        target_rel_path="sub/app.py",
-    )
+    manifest = extract_tar_bytes(raw, ("sub/app.py",), stage, target_rel_path="sub/app.py")
     assert manifest == {"sub/app.py": hashlib.sha256(payload).hexdigest()}
     assert (stage / "sub/app.py").read_bytes() == payload
+
+    wrong_dir = _build_tar([("evil/app.py", payload, "reg")])
+    with pytest.raises(ArtifactPolicyError, match="unapproved"):
+        extract_tar_bytes(wrong_dir, ("sub/app.py",), tmp_path / "stage_evil", target_rel_path="sub/app.py")
+
+    with pytest.raises(ArtifactPolicyError, match="total artifacts exceed"):
+        extract_tar_bytes(
+            raw,
+            ("sub/app.py",),
+            tmp_path / "stage_cap",
+            target_rel_path="sub/app.py",
+            max_total_bytes=20,
+            prior_total_bytes=10,
+        )

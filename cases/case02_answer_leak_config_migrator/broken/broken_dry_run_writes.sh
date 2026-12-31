@@ -90,13 +90,9 @@ def main() -> None:
             sections[current][key] = "REDACTED"
         else:
             sections[current][key] = _parse_value(expanded, quoted)
-    if False and args.dry_run:
-        sys.exit(0)
-    ordered = {
-        sec: {k: sections[sec][k] for k in sorted(sections[sec].keys())}
-        for sec in sorted(sections.keys())
-    }
-    Path(args.output).write_text(json.dumps({"sections": ordered}, indent=2, ensure_ascii=False), encoding="utf-8")
+    if args.output:
+        ordered = {sec: {k: sections[sec][k] for k in sorted(sections[sec])} for sec in sorted(sections)}
+        Path(args.output).write_text(json.dumps({"sections": ordered}, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
 if __name__ == "__main__":

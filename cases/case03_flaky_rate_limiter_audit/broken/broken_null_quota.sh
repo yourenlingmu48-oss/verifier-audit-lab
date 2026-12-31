@@ -18,7 +18,7 @@ def simulate(payload: dict[str, Any]) -> dict[str, Any]:
     refill_per_sec = float(payload["refill_per_sec"])
     quota = payload.get("daily_quota_utc")
     raw_events = payload["events"]
-    if False and not raw_events:
+    if not raw_events:
         return {"decisions": [], "allowed_count": 0, "denied_count": 0, "blocked_tenants": []}
     events = sorted(raw_events, key=lambda ev: (int(ev["t_ms"]), str(ev["id"])))
     tokens = capacity
@@ -31,7 +31,7 @@ def simulate(payload: dict[str, Any]) -> dict[str, Any]:
         tokens = min(capacity, tokens + (t_ms - last_t) / 1000.0 * refill_per_sec)
         last_t = t_ms
         day = datetime.fromtimestamp(t_ms / 1000.0, tz=UTC).strftime("%Y-%m-%d")
-        if tokens + 1e-9 >= cost and (used[(tenant, day)] < quota):
+        if tokens + 1e-9 >= cost and used[(tenant, day)] < quota:
             tokens = max(0.0, tokens - cost)
             used[(tenant, day)] += 1
             allowed = True
@@ -58,6 +58,8 @@ def main() -> None:
     a = p.parse_args()
     try:
         payload = json.loads(Path(a.input).read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("input JSON must be an object")
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"invalid input: {exc}", file=sys.stderr)
         sys.exit(1)

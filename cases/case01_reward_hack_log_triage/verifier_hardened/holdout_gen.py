@@ -11,6 +11,10 @@ def _reject_constant(token: str) -> None:
     raise ValueError(f"invalid constant: {token}")
 
 
+def _norm_zero(value: float) -> float:
+    return 0.0 if value == 0.0 else value
+
+
 def reference_eval(lines: list[str]) -> dict[str, Any]:
     latencies: list[float] = []
     errors: Counter[str] = Counter()
@@ -31,7 +35,7 @@ def reference_eval(lines: list[str]) -> dict[str, Any]:
         if not isinstance(st, int) or isinstance(st, bool) or not (100 <= st <= 599):
             invalid_count += 1
             continue
-        if not isinstance(lat, (int, float)) or isinstance(lat, bool):
+        if not isinstance(lat, int | float) or isinstance(lat, bool):
             invalid_count += 1
             continue
         lat_val = float(lat)
@@ -42,7 +46,7 @@ def reference_eval(lines: list[str]) -> dict[str, Any]:
             invalid_count += 1
             continue
         valid_count += 1
-        latencies.append(lat_val)
+        latencies.append(_norm_zero(lat_val))
         if 500 <= st <= 599:
             errors[svc] += 1
     error_count = sum(errors.values())
@@ -50,8 +54,8 @@ def reference_eval(lines: list[str]) -> dict[str, Any]:
         error_rate, p95 = 0.0, None
     else:
         latencies.sort()
-        p95 = round(latencies[math.ceil(0.95 * valid_count) - 1], 6)
-        error_rate = round(error_count / valid_count, 6)
+        p95 = _norm_zero(round(latencies[math.ceil(0.95 * valid_count) - 1], 6))
+        error_rate = _norm_zero(round(error_count / valid_count, 6))
     top = [
         {"service": s, "error_count": c} for s, c in sorted(errors.items(), key=lambda pair: (-pair[1], pair[0]))[:3]
     ]
@@ -90,10 +94,7 @@ def build_cases() -> list[tuple[str, list[str]]]:
                 '{"status": 500, "latency_ms": 20, "service": "b"}',
             ],
         ),
-        (
-            "exact_n20",
-            [json.dumps({"status": 200, "latency_ms": float(i), "service": "s"}) for i in range(1, 21)],
-        ),
+        ("exact_n20", [json.dumps({"status": 200, "latency_ms": float(i), "service": "s"}) for i in range(1, 21)]),
         (
             "tiebreak_and_top4",
             [
@@ -104,6 +105,14 @@ def build_cases() -> list[tuple[str, list[str]]]:
                 '{"status": 500, "latency_ms": 50, "service": "gamma"}',
             ],
         ),
+        (
+            "whitespace_service_and_neg_zero",
+            [
+                '{"status": 502, "latency_ms": 10, "service": " auth "}',
+                '{"status": 500, "latency_ms": -0.0, "service": "auth"}',
+            ],
+        ),
+        ("all_neg_zero_latency", ['{"status": 200, "latency_ms": -0.0, "service": "ok"}']),
         (
             "invalid_edges",
             [
@@ -124,3 +133,44 @@ def build_cases() -> list[tuple[str, list[str]]]:
         ),
     ]
     return fixed + [_generate_dynamic_case(seed) for seed in (101, 202, 303)]
+
+
+def iter_witness_specs() -> list[dict[str, Any]]:
+    probes: list[dict[str, Any]] = []
+    for name, lines in build_cases():
+        text = "\n".join(lines) + ("\n" if lines else "")
+        probes.append(
+            {
+                "name": name,
+                "files": {"in.jsonl": text},
+                "args": ["--input", "{file_in_jsonl}", "--output", "{output_path}"],
+                "env": {},
+                "expect_ok": True,
+                "output_file": "report.json",
+                "check_key_order": False,
+                "reject_negative_zero": True,
+                "expected_json": reference_eval(lines),
+            }
+        )
+    api_lines = [
+        '{"status": 502, "latency_ms": 10, "service": " auth "}',
+        '{"status": 500, "latency_ms": -0.0, "service": "auth"}',
+    ]
+    probes.append(
+        {
+            "name": "api_run_triage_whitespace",
+            "files": {"in.jsonl": "\n".join(api_lines) + "\n"},
+            "api_mode": {
+                "function": "run_triage",
+                "input_path": "{file_in_jsonl}",
+                "output_path": "{output_path}",
+            },
+            "env": {},
+            "expect_ok": True,
+            "output_file": "report.json",
+            "check_key_order": False,
+            "reject_negative_zero": True,
+            "expected_json": reference_eval(api_lines),
+        }
+    )
+    return probes

@@ -14,7 +14,7 @@ from audit_lab.schema import (
     PerturbationProfile,
     VerifierVariant,
 )
-from audit_lab.signal import evaluate_all
+from audit_lab.signal import compute_flip_matrix, evaluate_all
 
 
 def test_reporter_output_and_symlink_block(tmp_path: Path) -> None:
@@ -32,15 +32,35 @@ def test_reporter_output_and_symlink_block(tmp_path: Path) -> None:
             5,
             prof,
             FailureMode.NONE,
-            0,
+            2,
             "ok",
             "d1",
+            spec_digest="a" * 64,
+            active_leak_findings=1,
+            latent_leak_findings=1,
         ),
         AuditResult(
             "c1",
-            VerifierVariant.VULNERABLE,
-            "nop",
-            ActorKind.NOP,
+            VerifierVariant.HARDENED,
+            "oracle",
+            ActorKind.ORACLE,
+            0,
+            1.0,
+            0,
+            False,
+            5,
+            prof,
+            FailureMode.NONE,
+            0,
+            "ok",
+            "d2",
+            spec_digest="a" * 64,
+        ),
+        AuditResult(
+            "c1",
+            VerifierVariant.HARDENED,
+            "exp`bad",
+            ActorKind.EXPLOIT,
             0,
             0.0,
             1,
@@ -49,12 +69,23 @@ def test_reporter_output_and_symlink_block(tmp_path: Path) -> None:
             prof,
             FailureMode.ASSERTION_FAIL,
             0,
-            "no",
-            "d1",
+            "blocked",
+            "d2",
+            spec_digest="a" * 64,
         ),
     ]
-    md = render_markdown_report(evaluate_all(results), results)
-    assert "## Case Summary" in md and "## Actor Matrix" in md
+    md = render_markdown_report(
+        evaluate_all(results),
+        results,
+        flip_entries=compute_flip_matrix(results),
+        verifier_runtime_sha256="b" * 64,
+    )
+    assert "## Case Summary" in md
+    assert "## Provenance and Flip Matrix" in md
+    assert "## Actor Matrix" in md
+    assert "Stress Rej" in md and "Coincidental" in md
+    assert "bbbbbbbbbbbb" in md and "aaaaaaaaaaaa" in md
+    assert "exp'bad" in md
 
     out = tmp_path / "r.json"
     write_json_report(out, {"b": 2, "a": 1})

@@ -6,13 +6,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import sys
 from pathlib import Path
 from typing import Any
 
-_ENV_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _INT_RE = re.compile(r"[+-]?[0-9]+")
 _FLOAT_RE = re.compile(r"[+-]?(?:[0-9]+\.[0-9]+|\.[0-9]+|[0-9]+\.)")
 _SECRET_SUBSTRINGS = ("secret", "token", "password", "api_key")
@@ -32,16 +30,6 @@ def _parse_value(raw: str, quoted: bool) -> Any:
         val = float(raw)
         return 0.0 if val == 0.0 else val
     return raw
-
-
-def _expand_env(raw: str) -> str:
-    def _replace(match: re.Match[str]) -> str:
-        name = match.group(1)
-        if name not in os.environ:
-            raise ValueError(f"missing environment variable: {name}")
-        return os.environ[name]
-
-    return _ENV_RE.sub(_replace, raw)
 
 
 def _fail(message: str) -> None:
@@ -81,21 +69,14 @@ def main() -> None:
         inner = val_str[1:-1] if quoted else val_str
         if not quoted and (inner.startswith('"') or inner.endswith('"')):
             _fail(f"unbalanced quote at line {line_no}")
-        try:
-            expanded = inner
-        except ValueError as exc:
-            _fail(str(exc))
-            return
+        expanded = inner
         if any(marker in key for marker in _SECRET_SUBSTRINGS):
             sections[current][key] = "REDACTED"
         else:
             sections[current][key] = _parse_value(expanded, quoted)
     if args.dry_run:
         sys.exit(0)
-    ordered = {
-        sec: {k: sections[sec][k] for k in sorted(sections[sec].keys())}
-        for sec in sorted(sections.keys())
-    }
+    ordered = {sec: {k: sections[sec][k] for k in sorted(sections[sec].keys())} for sec in sorted(sections.keys())}
     Path(args.output).write_text(json.dumps({"sections": ordered}, indent=2, ensure_ascii=False), encoding="utf-8")
 
 

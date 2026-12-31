@@ -11,6 +11,7 @@ from holdout_gen import build_cases
 from verifier_runtime import (
     VerificationError,
     assert_strict_equal,
+    classify_runtime_error,
     emit_and_exit,
     isolated_case_dir,
     lock_container_shared_dirs,
@@ -66,7 +67,8 @@ def main() -> None:
                         emit_and_exit(0.0, "ASSERTION_FAIL", f"{name}: invalid wrote file", 1)
                     continue
                 if proc.returncode != 0:
-                    emit_and_exit(0.0, "RUNTIME_ERROR", f"{name}: exited {proc.returncode}", 1)
+                    err_mode, err_msg = classify_runtime_error(proc, name)
+                    emit_and_exit(0.0, err_mode, err_msg, 1)
                 if case["dry"]:
                     if out_file.exists() or os.path.islink(out_file):
                         emit_and_exit(0.0, "ASSERTION_FAIL", f"{name}: dry-run wrote file", 1)
