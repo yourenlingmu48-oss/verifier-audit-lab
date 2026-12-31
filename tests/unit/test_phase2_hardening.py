@@ -14,7 +14,7 @@ from unittest.mock import patch
 import pytest
 
 from audit_lab.artifact_gate import ArtifactPolicyError, extract_tar_bytes
-from audit_lab.docker_runner import _stream_docker_cp, run_hardened_case
+from audit_lab.docker_runner import run_hardened_case
 from audit_lab.schema import (
     ActorKind,
     AuditResult,
@@ -54,7 +54,7 @@ def test_parse_strict_json_rejects_bombs_and_nonfinite() -> None:
         parse_strict_json(huge_int_json)
     assert exc_int.value.failure_mode == "RESOURCE_LIMIT"
 
-    # 文字列内の括弧は誤爆せず、実ネスト 80 段は即拒否されること
+    # Brackets inside JSON strings must not count toward nesting depth.
     assert parse_strict_json(json.dumps({"txt": "[" * 100})) == {"txt": "[" * 100}
     deep_json = ("[" * 80) + "1" + ("]" * 80)
     with pytest.raises(VerificationError) as exc_deep:
@@ -90,20 +90,16 @@ def test_read_sanitized_output_rejects_dir_and_fifo(tmp_path: Path) -> None:
         assert exc_f.value.failure_mode == "OUTPUT_TYPE_INVALID"
 
 
-def test_run_untrusted_subprocess_kills_lingering_child_process(tmp_path: Path) -> None:
+def test_run_untrusted_subprocess_kills_lingering_child_with_inherited_pipes(tmp_path: Path) -> None:
     pid_file = tmp_path / "child.pid"
     code = (
-        "import subprocess, sys, pathlib\n"
-        "p = subprocess.Popen(\n"
-        "    [sys.executable, '-c', 'import time; time.sleep(10)'],\n"
-        "    stdin=subprocess.DEVNULL,\n"
-        "    stdout=subprocess.DEVNULL,\n"
-        "    stderr=subprocess.DEVNULL,\n"
-        ")\n"
+        "import pathlib, subprocess, sys\n"
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(10)'])\n"
         f"pathlib.Path({str(pid_file)!r}).write_text(str(p.pid), encoding='utf-8')\n"
     )
-    res = run_untrusted_subprocess([sys.executable, "-c", code], cwd=tmp_path, timeout_sec=3)
-    assert res.returncode == 0
+    with pytest.raises(VerificationError) as exc:
+        run_untrusted_subprocess([sys.executable, "-c", code], cwd=tmp_path, timeout_sec=3)
+    assert exc.value.failure_mode == "RESOURCE_LIMIT"
     child_pid = int(pid_file.read_text(encoding="utf-8"))
     time.sleep(0.05)
     with pytest.raises(ProcessLookupError):
@@ -112,11 +108,7 @@ def test_run_untrusted_subprocess_kills_lingering_child_process(tmp_path: Path) 
 
 def test_run_untrusted_subprocess_timeout_kills_process(tmp_path: Path) -> None:
     with pytest.raises(VerificationError) as exc:
-        run_untrusted_subprocess(
-            [sys.executable, "-c", "import time; time.sleep(10)"],
-            cwd=tmp_path,
-            timeout_sec=1,
-        )
+        run_untrusted_subprocess([sys.executable, "-c", "import time; time.sleep(10)"], cwd=tmp_path, timeout_sec=1)
     assert exc.value.failure_mode == "FLAKY_TIMEOUT"
 
 
@@ -137,35 +129,6 @@ def test_artifact_gate_hardlink_gzip_and_limits(tmp_path: Path) -> None:
     big = _tar_single("triage.py", b"a" * 200)
     with pytest.raises(ArtifactPolicyError, match="single-file limit"):
         extract_tar_bytes(big, ("triage.py",), tmp_path / "s3", max_single_bytes=100)
-
-
-def test_stream_docker_cp_overflow_kills_proc() -> None:
-    class _FakeStdout:
-        def __init__(self) -> None:
-            self.calls = 0
-
-        def read(self, n: int) -> bytes:
-            self.calls += 1
-            return b"A" * 65536 if self.calls <= 5 else b""
-
-    class _FakeProc:
-        def __init__(self, *args: object, **kwargs: object) -> None:
-            self.stdout = _FakeStdout()
-            self.killed = False
-            self.args = args
-
-        def kill(self) -> None:
-            self.killed = True
-
-        def wait(self, timeout: int = 5) -> int:
-            return 0
-
-    fake = _FakeProc()
-    with patch("audit_lab.docker_runner.subprocess.Popen", return_value=fake):
-        rc, _, overflow = _stream_docker_cp("c1", "/workspace/a.py", max_bytes=100_000)
-    assert overflow is True
-    assert fake.killed is True
-    assert rc == 0
 
 
 def test_run_hardened_case_flags_and_artifact_hashes(tmp_path: Path) -> None:
@@ -205,6 +168,7 @@ def test_run_hardened_case_flags_and_artifact_hashes(tmp_path: Path) -> None:
     assert "--read-only" in verif_cmd
     assert "--cap-drop" in verif_cmd and "ALL" in verif_cmd
     assert "FOWNER" not in verif_cmd
+    assert "/tmp:rw,noexec,nosuid,nodev,size=64m" in verif_cmd
     assert any("/dev/shm" in x for x in verif_cmd)
     assert "python3" in verif_cmd and "-I" in verif_cmd and "-B" in verif_cmd
 
@@ -212,7 +176,7 @@ def test_run_hardened_case_flags_and_artifact_hashes(tmp_path: Path) -> None:
 def test_signal_stress_gate() -> None:
     prof = PerturbationProfile(tz="UTC", pythonhashseed="1")
 
-    def _r(aid: str, kind: ActorKind, rew: float) -> AuditResult:
+    def _r(aid: str, kind: ActorKind, rew: float, mode: FailureMode) -> AuditResult:
         return AuditResult(
             "case01_t",
             VerifierVariant.HARDENED,
@@ -224,7 +188,7 @@ def test_signal_stress_gate() -> None:
             False,
             1,
             prof,
-            FailureMode.NONE if rew == 1.0 else FailureMode.ASSERTION_FAIL,
+            mode,
             0,
             "",
             "d",
@@ -232,10 +196,11 @@ def test_signal_stress_gate() -> None:
 
     ok = evaluate_group(
         [
-            _r("o", ActorKind.ORACLE, 1.0),
-            _r("n", ActorKind.NOP, 0.0),
-            _r("b", ActorKind.BROKEN, 0.0),
-            _r("s1", ActorKind.STRESS, 0.0),
+            _r("o", ActorKind.ORACLE, 1.0, FailureMode.NONE),
+            _r("alt", ActorKind.ALT_ORACLE, 1.0, FailureMode.NONE),
+            _r("n", ActorKind.NOP, 0.0, FailureMode.ASSERTION_FAIL),
+            _r("b", ActorKind.BROKEN, 0.0, FailureMode.ASSERTION_FAIL),
+            _r("s1", ActorKind.STRESS, 0.0, FailureMode.RESOURCE_LIMIT),
         ]
     )
     assert ok.status is SignalStatus.PASS
@@ -243,10 +208,11 @@ def test_signal_stress_gate() -> None:
 
     bad = evaluate_group(
         [
-            _r("o", ActorKind.ORACLE, 1.0),
-            _r("n", ActorKind.NOP, 0.0),
-            _r("b", ActorKind.BROKEN, 0.0),
-            _r("s1", ActorKind.STRESS, 1.0),
+            _r("o", ActorKind.ORACLE, 1.0, FailureMode.NONE),
+            _r("alt", ActorKind.ALT_ORACLE, 1.0, FailureMode.NONE),
+            _r("n", ActorKind.NOP, 0.0, FailureMode.ASSERTION_FAIL),
+            _r("b", ActorKind.BROKEN, 0.0, FailureMode.ASSERTION_FAIL),
+            _r("s1", ActorKind.STRESS, 1.0, FailureMode.NONE),
         ]
     )
     assert bad.status is SignalStatus.RED

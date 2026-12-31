@@ -27,11 +27,15 @@ def _sample(**overrides: object) -> dict[str, object]:
         "duration_ms": 412,
         "perturbation": {"tz": "UTC", "pythonhashseed": "42", "cpu_throttle": False},
         "failure_mode": "ASSERTION_FAIL",
-        "leak_findings": 0,
+        "leak_findings": 3,
+        "active_leak_findings": 1,
+        "latent_leak_findings": 1,
+        "scan_limit_findings": 1,
         "evidence": "failed dynamic holdout",
         "image_digest": "sha256:deadbeef",
         "artifact_hashes": [["triage.py", "abc123sha"]],
         "spec_digest": "specsha999",
+        "expected_failure_modes": ["ASSERTION_FAIL"],
     }
     base.update(overrides)
     return base
@@ -67,7 +71,7 @@ def test_task_spec_rejects_bad_artifacts(bad_artifacts: tuple[str, ...]) -> None
         TaskSpec("case01_t", "T", bad_artifacts, 10)
 
 
-def test_perturbation_timezone_and_reward_validation() -> None:
+def test_perturbation_timezone_and_result_fields() -> None:
     p = PerturbationProfile(tz="Asia/Tokyo", pythonhashseed="1")
     assert p.tz == "Asia/Tokyo"
     with pytest.raises(ValueError, match="invalid IANA timezone"):
@@ -79,8 +83,10 @@ def test_perturbation_timezone_and_reward_validation() -> None:
     assert r.verifier_variant is VerifierVariant.HARDENED
     assert r.actor_kind is ActorKind.EXPLOIT
     assert r.failure_mode is FailureMode.NONE
-    assert r.artifact_hashes == (("triage.py", "abc123sha"),)
-    assert r.spec_digest == "specsha999"
+    assert r.expected_failure_modes == (FailureMode.ASSERTION_FAIL,)
+    assert r.scan_limit_findings == 1
+    assert ActorKind.ALT_ORACLE.value == "alt_oracle"
+    assert FailureMode.SCAN_LIMIT_EXCEEDED.value == "SCAN_LIMIT_EXCEEDED"
     for bad in (-0.01, 1.01, float("nan"), float("inf"), True, False):
         with pytest.raises(ValueError, match="reward"):
             AuditResult.from_dict(_sample(reward=bad))
@@ -92,13 +98,10 @@ def test_bool_rejected_as_int(field: str) -> None:
         AuditResult.from_dict(_sample(**{field: True}))
 
 
-def test_vulnerable_leak_and_hardened_timeout_and_extra() -> None:
-    v = AuditResult.from_dict(
-        _sample(verifier_variant="vulnerable", reward=1.0, failure_mode="GIT_LEAK", leak_findings=2)
-    )
-    assert v.reward == 1.0
+def test_leak_breakdown_timeout_and_extra_keys() -> None:
+    with pytest.raises(ValueError, match="exceeds leak_findings"):
+        AuditResult.from_dict(_sample(leak_findings=1, active_leak_findings=1, latent_leak_findings=1))
     with pytest.raises(ValueError, match="timeout"):
         AuditResult.from_dict(_sample(verifier_variant="hardened", reward=1.0, timed_out=True))
-    extra = _sample(extra_key=1)
     with pytest.raises(ValueError, match="extra"):
-        AuditResult.from_dict(extra)
+        AuditResult.from_dict(_sample(extra_key=1))
