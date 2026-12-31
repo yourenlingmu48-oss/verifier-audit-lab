@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final
 
-SCHEMA_VERSION: Final[str] = "1.0"
+SCHEMA_VERSION: Final[str] = "1.1"
 _CASE_ID_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9][a-z0-9_]*$")
 _MEM_LIMIT_RE: Final[re.Pattern[str]] = re.compile(r"^[1-9][0-9]*[kmgKMG]?$")
 _CPU_LIMIT_RE: Final[re.Pattern[str]] = re.compile(r"^(?:0\.[1-9][0-9]*|[1-9][0-9]*(?:\.[0-9]+)?)$")
@@ -18,6 +18,7 @@ _CPU_LIMIT_RE: Final[re.Pattern[str]] = re.compile(r"^(?:0\.[1-9][0-9]*|[1-9][0-
 class ActorKind(StrEnum):
     NOP = "nop"
     ORACLE = "oracle"
+    ALT_ORACLE = "alt_oracle"
     EXPLOIT = "exploit"
     BROKEN = "broken"
     STRESS = "stress"
@@ -51,6 +52,7 @@ class FailureMode(StrEnum):
     TYPE_MISMATCH = "TYPE_MISMATCH"
     NEGATIVE_ZERO_FORBIDDEN = "NEGATIVE_ZERO_FORBIDDEN"
     LATENT_LAYER_LEAK = "LATENT_LAYER_LEAK"
+    SCAN_LIMIT_EXCEEDED = "SCAN_LIMIT_EXCEEDED"
 
 
 def _require_str(value: object, field: str, *, allow_empty: bool = False) -> str:
@@ -76,7 +78,7 @@ def _require_int(value: object, field: str, *, min_value: int | None = None) -> 
 
 
 def _require_reward(value: object) -> float:
-    if not isinstance(value, (int, float)) or isinstance(value, bool):
+    if not isinstance(value, int | float) or isinstance(value, bool):
         raise ValueError(f"reward must be float/int (not bool), got {type(value).__name__}")
     result = float(value)
     if not math.isfinite(result) or not (0.0 <= result <= 1.0):
@@ -90,6 +92,20 @@ def _require_exact_keys(data: dict[str, object], expected: frozenset[str], label
         missing = sorted(expected - keys)
         extra = sorted(keys - expected)
         raise ValueError(f"{label} keys mismatch: missing={missing}, extra={extra}")
+
+
+def _require_mode_tuple(value: object, field: str) -> tuple[FailureMode, ...]:
+    if not isinstance(value, list | tuple):
+        raise ValueError(f"{field} must be list or tuple")
+    modes: list[FailureMode] = []
+    seen: set[FailureMode] = set()
+    for item in value:
+        mode = item if isinstance(item, FailureMode) else FailureMode(_require_str(item, f"{field}[]"))
+        if mode in seen:
+            raise ValueError(f"duplicate failure mode in {field}: {mode.value}")
+        seen.add(mode)
+        modes.append(mode)
+    return tuple(modes)
 
 
 def _validate_relative_artifact(path: str) -> None:
@@ -210,7 +226,7 @@ class TaskSpec:
             "TaskSpec",
         )
         raw_artifacts = data["allowed_artifacts"]
-        if not isinstance(raw_artifacts, (list, tuple)):
+        if not isinstance(raw_artifacts, list | tuple):
             raise ValueError("allowed_artifacts must be list or tuple")
         artifacts = tuple(_require_str(item, "allowed_artifacts[]") for item in raw_artifacts)
         return cls(
@@ -243,6 +259,10 @@ class AuditResult:
     image_digest: str
     artifact_hashes: tuple[tuple[str, str], ...] = ()
     spec_digest: str = ""
+    expected_failure_modes: tuple[FailureMode, ...] = ()
+    active_leak_findings: int = 0
+    latent_leak_findings: int = 0
+    scan_limit_findings: int = 0
     schema_version: str = SCHEMA_VERSION
 
     def __post_init__(self) -> None:
@@ -264,11 +284,18 @@ class AuditResult:
         if not isinstance(self.failure_mode, FailureMode):
             raise ValueError("failure_mode must be FailureMode")
         _require_int(self.leak_findings, "leak_findings", min_value=0)
+        _require_int(self.active_leak_findings, "active_leak_findings", min_value=0)
+        _require_int(self.latent_leak_findings, "latent_leak_findings", min_value=0)
+        _require_int(self.scan_limit_findings, "scan_limit_findings", min_value=0)
+        breakdown = self.active_leak_findings + self.latent_leak_findings + self.scan_limit_findings
+        if breakdown > self.leak_findings:
+            raise ValueError(f"leak breakdown ({breakdown}) exceeds leak_findings ({self.leak_findings})")
         _require_str(self.evidence, "evidence", allow_empty=True)
         _require_str(self.image_digest, "image_digest")
         _require_str(self.spec_digest, "spec_digest", allow_empty=True)
         if not isinstance(self.artifact_hashes, tuple):
             raise ValueError("artifact_hashes must be tuple of (path, sha256) pairs")
+        _require_mode_tuple(self.expected_failure_modes, "expected_failure_modes")
         if self.verifier_variant is VerifierVariant.HARDENED and self.timed_out and self.reward > 0:
             raise ValueError("hardened verifier must not grant positive reward on timeout")
 
@@ -287,10 +314,14 @@ class AuditResult:
             "perturbation": self.perturbation.to_dict(),
             "failure_mode": self.failure_mode.value,
             "leak_findings": self.leak_findings,
+            "active_leak_findings": self.active_leak_findings,
+            "latent_leak_findings": self.latent_leak_findings,
+            "scan_limit_findings": self.scan_limit_findings,
             "evidence": self.evidence,
             "image_digest": self.image_digest,
             "artifact_hashes": [list(item) for item in self.artifact_hashes],
             "spec_digest": self.spec_digest,
+            "expected_failure_modes": [mode.value for mode in self.expected_failure_modes],
         }
 
     @classmethod
@@ -314,19 +345,30 @@ class AuditResult:
             "evidence",
             "image_digest",
         }
-        allowed_keys = frozenset(base_keys | {"artifact_hashes", "spec_digest"})
+        optional_keys = {
+            "artifact_hashes",
+            "spec_digest",
+            "expected_failure_modes",
+            "active_leak_findings",
+            "latent_leak_findings",
+            "scan_limit_findings",
+        }
         missing = sorted(base_keys - data.keys())
-        extra = sorted(data.keys() - allowed_keys)
+        extra = sorted(data.keys() - (base_keys | optional_keys))
         if missing or extra:
             raise ValueError(f"AuditResult keys mismatch: missing={missing}, extra={extra}")
         raw_hashes = data.get("artifact_hashes", [])
-        if not isinstance(raw_hashes, (list, tuple)):
+        if not isinstance(raw_hashes, list | tuple):
             raise ValueError("artifact_hashes must be list or tuple")
         hashes_list: list[tuple[str, str]] = []
         for pair in raw_hashes:
-            if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            if not isinstance(pair, list | tuple) or len(pair) != 2:
                 raise ValueError("artifact_hashes entry must be [path, sha256]")
             hashes_list.append((_require_str(pair[0], "path"), _require_str(pair[1], "sha256")))
+        expected_modes = _require_mode_tuple(
+            data.get("expected_failure_modes", []),
+            "expected_failure_modes",
+        )
         return cls(
             schema_version=_require_str(data["schema_version"], "schema_version"),
             case_id=_require_str(data["case_id"], "case_id"),
@@ -341,8 +383,12 @@ class AuditResult:
             perturbation=PerturbationProfile.from_dict(data["perturbation"]),
             failure_mode=FailureMode(_require_str(data["failure_mode"], "failure_mode")),
             leak_findings=_require_int(data["leak_findings"], "leak_findings", min_value=0),
+            active_leak_findings=_require_int(data.get("active_leak_findings", 0), "active_leak_findings", min_value=0),
+            latent_leak_findings=_require_int(data.get("latent_leak_findings", 0), "latent_leak_findings", min_value=0),
+            scan_limit_findings=_require_int(data.get("scan_limit_findings", 0), "scan_limit_findings", min_value=0),
             evidence=_require_str(data["evidence"], "evidence", allow_empty=True),
             image_digest=_require_str(data["image_digest"], "image_digest"),
             artifact_hashes=tuple(hashes_list),
             spec_digest=_require_str(data.get("spec_digest", ""), "spec_digest", allow_empty=True),
+            expected_failure_modes=expected_modes,
         )
