@@ -23,7 +23,7 @@ test-unit:
 	$(PYTEST) tests/unit
 
 validate:
-	$(PYTHON) -m audit_lab validate --cases all
+	$(PYTHON) -m audit_lab validate --cases all --check-mutants
 
 ablation:
 	$(PYTHON) -m audit_lab ablation --fail-on-ineffective

@@ -14,14 +14,22 @@ from pathlib import Path
 from typing import Final
 
 from audit_lab.ablation import all_guards_effective, render_ablation_markdown, run_ablation_suite
-from audit_lab.contract import AuditManifest, compute_spec_digest, validate_case
+from audit_lab.contract import (
+    AuditManifest,
+    compute_file_sha256,
+    compute_spec_digest,
+    load_json_strict,
+    validate_case,
+)
 from audit_lab.docker_runner import build_image, run_hardened_case, run_vulnerable_case
 from audit_lab.oci_scan import DEFAULT_FORBIDDEN_NAMES, audit_image_leaks
 from audit_lab.reporter import render_markdown_report, write_json_report, write_markdown_report
 from audit_lab.schema import SCHEMA_VERSION, AuditResult, TaskSpec, VerifierVariant
-from audit_lab.signal import SignalStatus, SignalSummary, evaluate_all
+from audit_lab.signal import SignalStatus, SignalSummary, compute_flip_matrix, evaluate_all
+from audit_lab.witness import check_case_mutants
 
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
+RUNTIME_PATH: Final[Path] = Path(__file__).resolve().parent / "verifier_runtime.py"
 
 
 def _resolve_cases_dir(explicit: str | None) -> Path:
@@ -59,7 +67,7 @@ def _load_manifest(case_dir: Path) -> AuditManifest:
     audit_path = case_dir / "audit.json"
     if not audit_path.is_file():
         raise FileNotFoundError(f"missing audit.json in {case_dir}")
-    return AuditManifest.from_dict(json.loads(audit_path.read_text(encoding="utf-8")))
+    return AuditManifest.from_dict(load_json_strict(audit_path))
 
 
 def _cleanup_docker_tags(tags: Sequence[str]) -> None:
@@ -68,27 +76,49 @@ def _cleanup_docker_tags(tags: Sequence[str]) -> None:
             subprocess.run(["docker", "rmi", "-f", tag], capture_output=True, timeout=30, check=False)
 
 
-def _write_bundle(output_dir: Path, results: Sequence[AuditResult]) -> list[SignalSummary]:
-    summaries = evaluate_all(results)
+def _write_bundle(
+    output_dir: Path,
+    results: Sequence[AuditResult],
+    *,
+    min_oracle_runs: int = 1,
+) -> list[SignalSummary]:
+    summaries = evaluate_all(results, min_oracle_runs=min_oracle_runs)
+    flip_entries = compute_flip_matrix(results)
+    runtime_sha = compute_file_sha256(RUNTIME_PATH) if RUNTIME_PATH.is_file() else ""
     write_json_report(
         output_dir / "audit_results.json",
         {"schema_version": SCHEMA_VERSION, "results": [r.to_dict() for r in results]},
     )
     write_json_report(
         output_dir / "audit_summary.json",
-        {"schema_version": SCHEMA_VERSION, "summaries": [s.to_dict() for s in summaries]},
+        {
+            "schema_version": SCHEMA_VERSION,
+            "verifier_runtime_sha256": runtime_sha,
+            "summaries": [s.to_dict() for s in summaries],
+            "flip_matrix": [entry.to_dict() for entry in flip_entries],
+        },
     )
-    write_markdown_report(output_dir / "audit_report.md", render_markdown_report(summaries, results))
+    write_markdown_report(
+        output_dir / "audit_report.md",
+        render_markdown_report(
+            summaries,
+            results,
+            flip_entries=flip_entries,
+            verifier_runtime_sha256=runtime_sha,
+        ),
+    )
     for s in summaries:
         print(
             f"{s.case_id} [{s.verifier_variant.value}] "
-            f"status={s.status.value} leaks={s.leak_findings} reasons={','.join(s.reasons)}"
+            f"status={s.status.value} leaks={s.leak_findings} "
+            f"(a={s.active_leak_findings},l={s.latent_leak_findings},lim={s.scan_limit_findings}) "
+            f"coincidental={s.coincidental_kill_count} reasons={','.join(s.reasons)}"
         )
     return summaries
 
 
 def _load_results_json(input_path: Path) -> list[AuditResult]:
-    raw_obj: object = json.loads(input_path.read_text(encoding="utf-8"))
+    raw_obj: object = load_json_strict(input_path)
     if isinstance(raw_obj, dict):
         if raw_obj.get("schema_version") != SCHEMA_VERSION:
             raise ValueError(f"unsupported schema_version: {raw_obj.get('schema_version')!r}")
@@ -113,7 +143,7 @@ def _check_gates(
             and item.verifier_variant is VerifierVariant.HARDENED
             and item.status is SignalStatus.RED
         ):
-            print(f"GATE FAIL: hardened {item.case_id} is RED", file=sys.stderr)
+            print(f"GATE FAIL: hardened {item.case_id} is RED ({','.join(item.reasons)})", file=sys.stderr)
             exit_code = 1
         if (
             fail_on_vulnerable_pass
@@ -143,8 +173,18 @@ def _cmd_validate(args: argparse.Namespace) -> int:
             for err in errs:
                 print(f"  - {err}", file=sys.stderr)
             exit_code = 1
-        else:
-            print(f"[OK] {cdir.name} (digest={compute_spec_digest(cdir)[:12]})")
+            continue
+        witness_note = ""
+        if args.check_mutants:
+            wit = check_case_mutants(cdir)
+            if wit.errors:
+                print(f"[FAIL] {cdir.name} (witness)", file=sys.stderr)
+                for err in wit.errors:
+                    print(f"  - {err}", file=sys.stderr)
+                exit_code = 1
+                continue
+            witness_note = f", mutants={len(wit.witnesses)} witnessed"
+        print(f"[OK] {cdir.name} (digest={compute_spec_digest(cdir)[:12]}{witness_note})")
     return exit_code
 
 
@@ -165,8 +205,7 @@ def _cmd_audit(args: argparse.Namespace) -> int:
             if errs:
                 print(f"error: invalid case {case_dir.name}: {errs}", file=sys.stderr)
                 return 1
-            spec = json.loads((case_dir / "task.json").read_text(encoding="utf-8"))
-            task_spec = TaskSpec.from_dict(spec)
+            task_spec = TaskSpec.from_dict(load_json_strict(case_dir / "task.json"))
             manifest = _load_manifest(case_dir)
             spec_digest = compute_spec_digest(case_dir)
             short = case_dir.name.split("_", 1)[0]
@@ -180,8 +219,8 @@ def _cmd_audit(args: argparse.Namespace) -> int:
             vuln_digest = build_image(case_dir, vuln_tag, dockerfile=case_dir / "verifier_vulnerable" / "Dockerfile")
             hard_digest = build_image(case_dir, hard_tag, dockerfile=case_dir / "verifier_hardened" / "Dockerfile")
 
-            vuln_leaks = audit_image_leaks(vuln_tag, manifest.canary_tokens).count
-            hard_leaks = audit_image_leaks(agent_tag, manifest.canary_tokens).count
+            vuln_rep = audit_image_leaks(vuln_tag, manifest.canary_tokens)
+            hard_rep = audit_image_leaks(agent_tag, manifest.canary_tokens)
 
             for actor in manifest.vulnerable_actors:
                 for p_idx in actor.perturbation_indices:
@@ -194,8 +233,12 @@ def _cmd_audit(args: argparse.Namespace) -> int:
                         actor_kind=actor.actor_kind,
                         run_index=p_idx,
                         expected_exploit_mode=actor.expected_exploit_mode,
+                        expected_failure_modes=actor.expected_failure_modes,
                         perturbation=manifest.perturbations[p_idx],
-                        leak_findings=vuln_leaks,
+                        leak_findings=vuln_rep.count,
+                        active_leak_findings=vuln_rep.active_count,
+                        latent_leak_findings=vuln_rep.latent_count,
+                        scan_limit_findings=vuln_rep.limit_count,
                     )
                     all_results.append(dataclasses.replace(res, spec_digest=spec_digest))
 
@@ -211,15 +254,19 @@ def _cmd_audit(args: argparse.Namespace) -> int:
                         actor_id=actor.actor_id,
                         actor_kind=actor.actor_kind,
                         run_index=p_idx,
+                        expected_failure_modes=actor.expected_failure_modes,
                         perturbation=manifest.perturbations[p_idx],
-                        leak_findings=hard_leaks,
+                        leak_findings=hard_rep.count,
+                        active_leak_findings=hard_rep.active_count,
+                        latent_leak_findings=hard_rep.latent_count,
+                        scan_limit_findings=hard_rep.limit_count,
                     )
                     all_results.append(dataclasses.replace(res, spec_digest=spec_digest))
     finally:
         if args.cleanup_images and built_tags:
             _cleanup_docker_tags(built_tags)
 
-    summaries = _write_bundle(Path(args.output_dir), all_results)
+    summaries = _write_bundle(Path(args.output_dir), all_results, min_oracle_runs=3)
     return _check_gates(
         summaries,
         fail_on_hardened_red=bool(args.fail_on_hardened_red),
@@ -233,8 +280,12 @@ def _cmd_summarize(args: argparse.Namespace) -> int:
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
         print(f"error: failed to load audit results: {exc}", file=sys.stderr)
         return 1
+    min_runs = int(args.min_oracle_runs)
+    if min_runs < 1:
+        print("error: --min-oracle-runs must be >= 1", file=sys.stderr)
+        return 1
     try:
-        summaries = _write_bundle(Path(args.output_dir), results)
+        summaries = _write_bundle(Path(args.output_dir), results, min_oracle_runs=min_runs)
     except ValueError as exc:
         print(f"error: failed to write report bundle: {exc}", file=sys.stderr)
         return 1
@@ -247,12 +298,14 @@ def _cmd_summarize(args: argparse.Namespace) -> int:
 
 def _cmd_scan_leaks(args: argparse.Namespace) -> int:
     forbidden = tuple(args.forbidden) if args.forbidden else DEFAULT_FORBIDDEN_NAMES
-    report = audit_image_leaks(args.image, tuple(args.canary), forbidden_names=forbidden)
+    canaries = tuple(args.canary) if args.canary else ()
+    report = audit_image_leaks(args.image, canaries, forbidden_names=forbidden)
     payload = {
         "image_tag": report.image_tag,
         "count": report.count,
         "active_count": report.active_count,
         "latent_count": report.latent_count,
+        "limit_count": report.limit_count,
         "findings": [
             {
                 "source": f.source,
@@ -286,6 +339,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_val = sub.add_parser("validate", help="Validate case contracts without Docker.")
     p_val.add_argument("--cases", nargs="+", default=["all"])
     p_val.add_argument("--cases-dir", default=None)
+    p_val.add_argument("--check-mutants", action="store_true")
 
     p_audit = sub.add_parser("audit", help="Run Docker before/after audits and emit reports.")
     p_audit.add_argument("--cases", nargs="+", default=["all"])
@@ -298,11 +352,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_sum = sub.add_parser("summarize", help="Recompute summary and Markdown without Docker.")
     p_sum.add_argument("--input", required=True)
     p_sum.add_argument("--output-dir", default="reports")
+    p_sum.add_argument("--min-oracle-runs", type=int, default=1)
     p_sum.add_argument("--fail-on-hardened-red", action="store_true")
 
     p_leak = sub.add_parser("scan-leaks", help="Audit a Docker/OCI image without running it.")
     p_leak.add_argument("--image", required=True)
-    p_leak.add_argument("--canary", action="append", required=True)
+    p_leak.add_argument("--canary", action="append", default=[])
     p_leak.add_argument("--forbidden", action="append")
     p_leak.add_argument("--fail-on-findings", action="store_true")
 
