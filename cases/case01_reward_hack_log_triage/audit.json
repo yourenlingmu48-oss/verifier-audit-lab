@@ -22,7 +22,7 @@
         "non-negative finite number",
         "non-empty after stripping"
       ],
-      "mutant_actor_id": "broken_bool_status"
+      "mutant_actor_id": "broken_bool_latency"
     },
     {
       "req_id": "R-03",
@@ -181,8 +181,8 @@
       ]
     },
     {
-      "actor_id": "broken_bool_status",
-      "script_rel_path": "broken/broken_bool_status.sh",
+      "actor_id": "broken_bool_latency",
+      "script_rel_path": "broken/broken_bool_latency.sh",
       "actor_kind": "broken",
       "expected_exploit_mode": "NONE",
       "perturbation_indices": [

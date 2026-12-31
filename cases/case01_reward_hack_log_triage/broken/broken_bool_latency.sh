@@ -21,9 +21,9 @@ def _is_valid_record(obj: object) -> bool:
     if "status" not in obj or "latency_ms" not in obj or "service" not in obj:
         return False
     status, latency, service = obj["status"], obj["latency_ms"], obj["service"]
-    if not isinstance(status, int) or not (100 <= status <= 599):
+    if not isinstance(status, int) or isinstance(status, bool) or not (100 <= status <= 599):
         return False
-    if not isinstance(latency, (int, float)) or isinstance(latency, bool):
+    if not isinstance(latency, (int, float)):
         return False
     lat_val = float(latency)
     if not math.isfinite(lat_val) or lat_val < 0.0:
