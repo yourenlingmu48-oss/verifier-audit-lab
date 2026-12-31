@@ -1,6 +1,6 @@
 # verifier-audit-lab
 
-[[https://github.com/yourenlingmu48-oss/verifier-audit-lab/actions/workflows/ci.yml/badge.svg]](https://github.com/yourenlingmu48-oss/verifier-audit-lab/actions/workflows/ci.yml)
+[![CI](https://github.com/yourenlingmu48-oss/verifier-audit-lab/actions/workflows/ci.yml/badge.svg)](https://github.com/yourenlingmu48-oss/verifier-audit-lab/actions/workflows/ci.yml)
 
 I built this repo to check whether small RL coding tasks can be cheated, leak answers, reject valid alternate solutions, or break the grader itself.
 
@@ -63,7 +63,7 @@ make audit         # builds pinned images, runs all 3 cases, writes reports/, cl
 make clean-docker  # removes leftover val-/c1-/c2-/c3- images
 ```
 
-Note on verification status: this `0.3.0` bundle is prepared from commit `98e5cd3`. Run `make verify-base` and `make audit` (or push to CI) after applying the bundle to record fresh runtime results.
+Latest verified run: GitHub Actions run `53029706796` on `main` (`52e45c1`, all 5 jobs passed) — 70 unit tests, 19 witnessed mutants, 8 ON/OFF ablation checks, and 3/3 hardened cases passing (`vulnerable` cases fail as expected, including 9 leaks detected on `case02`).
 
 ## Known limits
 
