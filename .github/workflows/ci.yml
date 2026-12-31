@@ -14,29 +14,27 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
-
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: "pip"
-
       - name: Install package and dev tools
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
-
       - name: Lint with ruff
-        run: ruff check src tests
-
+        run: ruff check src tests cases
       - name: Check formatting with ruff
-        run: ruff format --check src tests
-
+        run: ruff format --check src tests cases
       - name: Typecheck with mypy
         run: mypy
-
       - name: Run unit tests
         run: pytest tests/unit
+      - name: Validate case contracts
+        run: python -m audit_lab validate --cases all
+      - name: Run defense ablation checks
+        run: python -m audit_lab ablation --fail-on-ineffective
 
   docker-e2e-case01:
     needs: base-checks
@@ -45,21 +43,17 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
-
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: "pip"
-
       - name: Install package and dev tools
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
-
       - name: Verify Docker availability
         run: docker info --format '{{.ServerVersion}}'
-
       - name: Run Case 01 Docker E2E before/after audit
         run: pytest -m integration -v tests/integration/test_case01_reward_hack.py
 
@@ -70,21 +64,17 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
-
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: "pip"
-
       - name: Install package and dev tools
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
-
       - name: Verify Docker availability
         run: docker info --format '{{.ServerVersion}}'
-
       - name: Run Case 02 Docker E2E leak & verifier audit
         run: pytest -m integration -v tests/integration/test_case02_answer_leak.py
 
@@ -95,21 +85,17 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
-
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: "pip"
-
       - name: Install package and dev tools
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
-
       - name: Verify Docker availability
         run: docker info --format '{{.ServerVersion}}'
-
       - name: Run Case 03 Docker E2E determinism audit
         run: pytest -m integration -v tests/integration/test_case03_flaky.py
 
@@ -120,29 +106,20 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
-
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: "pip"
-
       - name: Install package and dev tools
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
-
       - name: Verify Docker availability
         run: docker info --format '{{.ServerVersion}}'
-
       - name: Run full cross-case audit and enforce gates
         run: |
-          python -m audit_lab audit \
-            --cases all \
-            --output-dir reports \
-            --fail-on-hardened-red \
-            --fail-on-vulnerable-pass
-
+          python -m audit_lab audit             --cases all             --output-dir reports             --fail-on-hardened-red             --fail-on-vulnerable-pass             --cleanup-images
       - name: Upload audit report artifacts
         if: always()
         uses: actions/upload-artifact@v4
